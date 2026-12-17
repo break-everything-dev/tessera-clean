@@ -17,7 +17,7 @@ It's a toy, and also a small lesson: a contribution graph (or a commit history) 
 
 ## Install
 
-You need Python 3.9 or newer and git. Tessera has no other dependencies.
+You need Python 3.10 or newer and git. Tessera has no other dependencies.
 
 ```sh
 pipx install git+https://github.com/break-everything-dev/tessera

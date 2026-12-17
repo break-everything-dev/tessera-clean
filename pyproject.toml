@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Draw text and pixel art on your GitHub contribution graph with backdated commits in one throwaway repo"
 readme = "README.md"
 license = { text = "Unlicense" }
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = []
 keywords = ["git", "github", "contributions", "pixel-art", "cli"]
 classifiers = [

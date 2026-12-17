@@ -85,9 +85,9 @@ def existing_files(path: str, branch: str) -> set:
 def _timestamps(day: dt.date, n: int) -> Iterator[int]:
     """n increasing epoch seconds spread from 06:00 to before 23:00 UTC."""
     start = _cal.timegm(day.timetuple()) + 6 * 3600
-    step = max(1, min(97, 61200 // max(1, n)))
+    span = min(97 * n, 61200)  # ~1.5 min apart, but never past 23:00
     for i in range(n):
-        yield start + i * step
+        yield start + (i * span) // n
 
 
 def _data(text: str) -> bytes:
