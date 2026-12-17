@@ -6,10 +6,12 @@ commit gets its author and committer date set to the day it should light up
 (noon UTC onwards, with the +0000 zone written into the timestamp, which is
 the zone GitHub uses to pick the day).
 
-Each day gets its own small file, ``canvas/YYYY/MM-DD.txt``, and every commit
-adds one line of text to it, so browsing the repo on GitHub mirrors the
-picture. The first commit also adds a README that says plainly what the repo
-is.
+Each day gets its own small file, ``canvas/YYYY/MM-DD.txt``; every commit
+that day rewrites it with that commit's line of text, so browsing the repo
+mirrors the picture and ``git log -p`` shows every line. The script is
+streamed to git as it's generated, so memory use stays flat however many
+commits there are. The first commit also adds a README that says plainly
+what the repo is.
 """
 
 from __future__ import annotations
@@ -54,6 +56,8 @@ def run_git(args: List[str], cwd: str, input: Optional[bytes] = None,
 def ensure_repo(path: str, branch: str) -> bool:
     """Create the art repo if needed. Returns True if it was just created."""
     p = Path(path)
+    if p.exists() and not p.is_dir():
+        raise PaintError(f"{path} is a file, not a folder")
     if (p / ".git").exists():
         return False
     if p.exists() and any(p.iterdir()):
@@ -72,13 +76,23 @@ def branch_exists(path: str, branch: str) -> bool:
 
 def is_clean(path: str) -> bool:
     out = run_git(["status", "--porcelain"], path, check=False)
-    return out.returncode == 0 and not out.stdout.strip()
+    if out.returncode != 0:
+        err = out.stderr.decode(errors="replace").strip()
+        raise PaintError(f"{path} isn't a working git repo ({err})")
+    return not out.stdout.strip()
+
+
+def check_branch_name(branch: str) -> None:
+    ok = subprocess.run(["git", "check-ref-format", "--branch", branch],
+                        capture_output=True).returncode == 0
+    if not ok or branch.startswith("-"):
+        raise PaintError(f"{branch!r} isn't a valid branch name")
 
 
 def existing_files(path: str, branch: str) -> set:
     if not branch_exists(path, branch):
         return set()
-    out = run_git(["ls-tree", "-r", "--name-only", branch], path)
+    out = run_git(["ls-tree", "-r", "--name-only", f"refs/heads/{branch}"], path)
     return set(out.stdout.decode().splitlines())
 
 
@@ -96,10 +110,9 @@ def _data(text: str) -> bytes:
 
 
 def build_stream(plan: Plan, who: Identity, lines: Iterator[str], branch: str,
-                 parent: bool, taken: set, content_label: str) -> bytes:
-    """The fast-import script for a plan."""
+                 parent: bool, taken: set, content_label: str) -> Iterator[bytes]:
+    """The fast-import script for a plan, one commit at a time."""
     ref = f"refs/heads/{branch}"
-    out = bytearray()
     first = True
     person = f"{who.name} <{who.email}>".encode("utf-8")
     for day, n in plan.counts.items():
@@ -109,10 +122,9 @@ def build_stream(plan: Plan, who: Identity, lines: Iterator[str], branch: str,
             path = f"canvas/{day.year}/{day:%m-%d}.{k}.txt"
             k += 1
         taken.add(path)
-        body = ""
-        for ts in _timestamps(day, n):
+        for i, ts in enumerate(_timestamps(day, n), 1):
             sentence = next(lines).replace("\r", " ").replace("\n", " ")
-            body += sentence + "\n"
+            out = bytearray()
             out += f"commit {ref}\n".encode()
             out += b"author " + person + b" %d +0000\n" % ts
             out += b"committer " + person + b" %d +0000\n" % ts
@@ -125,15 +137,16 @@ def build_stream(plan: Plan, who: Identity, lines: Iterator[str], branch: str,
                 taken.add("README.md")
             first = False
             out += f"M 100644 inline {path}\n".encode()
-            out += _data(body.rstrip("\n"))
+            out += _data(f"{day.isoformat()}  {i}/{n}\n{sentence}")
             out += b"\n"
-    out += b"done\n"
-    return bytes(out)
+            yield bytes(out)
+    yield b"done\n"
 
 
 def paint(path: str, plan: Plan, who: Identity, lines: Iterator[str], branch: str = "main",
           content_label: str = "lorem ipsum") -> int:
     """Write the plan's commits into the repo at ``path``. Returns the commit count."""
+    check_branch_name(branch)
     ensure_repo(path, branch)
     if not is_clean(path):
         raise PaintError(f"{path} has uncommitted changes; commit or stash them first")
@@ -144,10 +157,22 @@ def paint(path: str, plan: Plan, who: Identity, lines: Iterator[str], branch: st
         run_git(["symbolic-ref", "HEAD", f"refs/heads/{branch}"], path)
     taken = existing_files(path, branch)
     stream = build_stream(plan, who, lines, branch, parent, taken, content_label)
-    run_git(["fast-import", "--quiet", "--done"], path, input=stream)
+    proc = subprocess.Popen(["git", "fast-import", "--quiet", "--done"], cwd=path,
+                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE)
+    try:
+        for chunk in stream:
+            proc.stdin.write(chunk)
+        proc.stdin.close()
+    except BrokenPipeError:
+        pass
+    err = proc.stderr.read().decode(errors="replace").strip()
+    proc.stderr.close()
+    if proc.wait() != 0:
+        raise PaintError(f"git fast-import failed: {err}")
     head = run_git(["symbolic-ref", "-q", "HEAD"], path, check=False).stdout.decode().strip()
     if head == f"refs/heads/{branch}":
-        run_git(["reset", "--hard", "-q", branch], path)
+        run_git(["reset", "--hard", "-q", f"refs/heads/{branch}"], path)
     save_plan(path, plan)
     return plan.total_commits
 

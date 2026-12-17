@@ -39,14 +39,24 @@ def lorem(seed: int = 0) -> Iterator[str]:
 
 
 def from_file(path: str) -> Iterator[str]:
-    """Lines of a text file, blank lines skipped, starting over at the end."""
+    """Lines of a text file, blank lines skipped, starting over at the end.
+
+    The file is read straight away, so a missing or empty file is reported
+    before anything is painted.
+    """
     p = Path(path)
+    if not p.is_file():
+        raise ValueError(f"--content {path}: no such file")
     lines: List[str] = [
         line.strip() for line in p.read_text(encoding="utf-8", errors="replace").splitlines()
         if line.strip()
     ]
     if not lines:
-        raise ValueError(f"{path} has no text in it")
+        raise ValueError(f"--content {path} has no text in it")
+    return _cycle(lines)
+
+
+def _cycle(lines: List[str]) -> Iterator[str]:
     while True:
         yield from lines
 

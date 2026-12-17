@@ -33,6 +33,37 @@ class CliError(Exception):
     pass
 
 
+MAX_PER_DAY = 10_000
+
+
+def _int_between(lo: int, hi: int, what: str):
+    def parse(text: str) -> int:
+        try:
+            v = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f"{what} must be a whole number") from None
+        if not lo <= v <= hi:
+            raise argparse.ArgumentTypeError(f"{what} must be between {lo} and {hi}")
+        return v
+    return parse
+
+
+def _ladder(text: str) -> tuple:
+    try:
+        ladder = parse_ladder(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+    if ladder[-1] > MAX_PER_DAY:
+        raise argparse.ArgumentTypeError(f"ladder steps above {MAX_PER_DAY} are too many")
+    return ladder
+
+
+def _shade(text: str) -> str:
+    if text not in ("1", "2", "3", "4", "cycle", "pulse"):
+        raise argparse.ArgumentTypeError("use 1, 2, 3, 4, cycle or pulse")
+    return text
+
+
 def _today(args) -> dt.date:
     if getattr(args, "today", None):
         return dt.date.fromisoformat(args.today)
@@ -56,10 +87,12 @@ def add_source(sp: argparse.ArgumentParser) -> None:
                     help="a PNG (or .txt art; other formats with Pillow). 7px tall = exact pixels")
     g.add_argument("--font", choices=list(fonts.FONTS), default="big",
                    help="big = 5x7 (~8 letters a year), small = 3x5 (~13)")
-    g.add_argument("--shade", default="4", metavar="1-4|cycle|pulse",
+    g.add_argument("--shade", default="4", type=_shade, metavar="1-4|cycle|pulse",
                    help="shade for text (default 4, the darkest)")
-    g.add_argument("--spacing", type=int, default=1, help="empty columns between letters")
-    g.add_argument("--width", type=int, metavar="N", help="resize the image to N columns")
+    g.add_argument("--spacing", type=_int_between(0, 10, "--spacing"), default=1,
+                   help="empty columns between letters")
+    g.add_argument("--width", type=_int_between(1, 3000, "--width"), metavar="N",
+                   help="resize the image to N columns")
     g.add_argument("--invert", action="store_true", help="light pixels become dark greens")
     g.add_argument("--cutoff", type=float, default=0.12,
                    help="image pixels lighter than this (0-1) stay empty (default 0.12)")
@@ -72,7 +105,8 @@ def add_where(sp: argparse.ArgumentParser) -> None:
                         "a year stays put forever; several years spread a long message")
     g.add_argument("--align", choices=["left", "center", "right"],
                    help="default: right on rolling (lasts longest), center on years")
-    g.add_argument("--offset", type=int, metavar="N", help="exact columns from the left edge")
+    g.add_argument("--offset", type=_int_between(0, 60, "--offset"), metavar="N",
+                   help="exact columns from the left edge")
     g.add_argument("--today", metavar="YYYY-MM-DD", help=argparse.SUPPRESS)
 
 
@@ -82,10 +116,10 @@ def build_grids(args, pages: List[Page]) -> List[Grid]:
             raise CliError("--text is empty")
         return fonts.render_pages(args.text, [p.width for p in pages], font=args.font,
                                   shade=args.shade, spacing=args.spacing)
-    if args.image:
+    if args.image is not None:
         grid = image.load(args.image, width=args.width, invert=args.invert, cutoff=args.cutoff)
     else:
-        grid = art.get(args.art or art.DEFAULT_ART)
+        grid = art.get(args.art if args.art is not None else art.DEFAULT_ART)
     return split_for_pages(grid, pages)
 
 
@@ -118,6 +152,9 @@ def rolling_note(placements) -> Optional[str]:
 def cmd_preview(args) -> int:
     placements = build_placements(args)
     plan = Plan(placements, unit=args.unit, ladder=args.ladder)
+    if plan.count_for(4) > MAX_PER_DAY:
+        raise CliError(f"that's {plan.count_for(4)} commits on the darkest days; keep it under "
+                       f"{MAX_PER_DAY}")
     if args.svg:
         title = args.text or (os.path.basename(args.image) if args.image else
                               (args.art or art.DEFAULT_ART))
@@ -144,6 +181,10 @@ def _busiest_real_day(login: str, pages: List[Page], token: str) -> int:
 
 def cmd_paint(args) -> int:
     repo = os.path.abspath(os.path.expanduser(args.repo))
+    if os.path.exists(repo) and not os.path.isdir(repo):
+        raise CliError(f"{repo} is a file, not a folder")
+    painter.check_branch_name(args.branch)
+    lines = content.source(args.content, args.seed)  # fails now if the file is missing
     placements = build_placements(args)
     pages = [pl.page for pl in placements]
 
@@ -165,11 +206,15 @@ def cmd_paint(args) -> int:
         print(f"your busiest real day in that range had {busiest} contributions -> unit {unit}")
     elif args.baseline is not None:
         unit = unit_for_baseline(args.baseline, args.ladder)
-    unit = unit or DEFAULT_UNIT
+    if unit is None:
+        unit = DEFAULT_UNIT
 
     plan = Plan(placements, unit=unit, ladder=args.ladder)
     if not plan.levels:
         raise CliError("the picture is empty; nothing to paint")
+    if plan.count_for(4) > MAX_PER_DAY:
+        raise CliError(f"that's {plan.count_for(4)} commits on the darkest days; keep it under "
+                       f"{MAX_PER_DAY} with a smaller --unit or --ladder")
 
     # Is that email actually on the account? Only checkable with a token.
     token = token or (None if args.no_email_check else github.get_token())
@@ -201,8 +246,7 @@ def cmd_paint(args) -> int:
 
     label = "lorem ipsum" if args.content == "lorem" else \
         f"lines from {os.path.basename(args.content)}"
-    n = painter.paint(repo, plan, who, content.source(args.content, args.seed), args.branch,
-                      content_label=label)
+    n = painter.paint(repo, plan, who, lines, args.branch, content_label=label)
     print(f"painted {n} commits into {repo}")
     if args.push:
         painter.push(repo, args.branch)
@@ -219,6 +263,8 @@ def cmd_paint(args) -> int:
 
 def cmd_verify(args) -> int:
     repo = os.path.abspath(os.path.expanduser(args.repo))
+    if not os.path.isdir(os.path.join(repo, ".git")):
+        raise CliError(f"{repo} isn't a git repo painted by Tessera")
     plans = painter.load_plans(repo)
     if not plans:
         raise CliError(f"no Tessera paint recorded in {repo}")
@@ -355,9 +401,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     calib = argparse.ArgumentParser(add_help=False)
     cg = calib.add_argument_group("shading")
-    cg.add_argument("--unit", type=int, metavar="N",
+    cg.add_argument("--unit", type=_int_between(1, 1250, "--unit"), metavar="N",
                     help=f"commits per ladder step (default {DEFAULT_UNIT})")
-    cg.add_argument("--ladder", type=parse_ladder, default=DEFAULT_LADDER, metavar="A,B,C,D",
+    cg.add_argument("--ladder", type=_ladder, default=DEFAULT_LADDER, metavar="A,B,C,D",
                     help="steps for shades 1-4 (default 1,3,5,8)")
 
     sp = sub.add_parser("preview", parents=[calib], help="show the drawing; writes nothing",
@@ -379,7 +425,7 @@ def build_parser() -> argparse.ArgumentParser:
     ig.add_argument("--user", metavar="LOGIN", help="your GitHub username (default: from the "
                                                     "remote URL)")
     sg = sp.add_argument_group("more shading")
-    sg.add_argument("--baseline", type=int, metavar="N",
+    sg.add_argument("--baseline", type=_int_between(0, 100_000, "--baseline"), metavar="N",
                     help="your busiest real day's contributions; sets the unit to match")
     sg.add_argument("--auto-unit", action="store_true",
                     help="look up your busiest real day on GitHub (needs a token)")
@@ -428,6 +474,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     except (CliError, IdentityError, ValueError, painter.PaintError, github.GitHubError,
             image.ImageError) as e:
         print(f"tessera: {e}", file=sys.stderr)
+        return 1
+    except OSError as e:  # missing files, folders where files should be, permissions
+        where = f": {e.filename}" if getattr(e, "filename", None) else ""
+        print(f"tessera: {e.strerror or e}{where}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         print("\nstopped", file=sys.stderr)

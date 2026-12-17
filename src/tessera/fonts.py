@@ -177,10 +177,9 @@ def shade_for(index: int, shade: str) -> int:
         return (2, 3, 4)[index % 3]
     if shade == "pulse":
         return (1, 2, 3, 4, 3, 2)[index % 6]
-    level = int(shade)
-    if not 1 <= level <= 4:
+    if shade not in ("1", "2", "3", "4"):
         raise ValueError("--shade must be 1-4, 'cycle' or 'pulse'")
-    return level
+    return int(shade)
 
 
 def render(text: str, font: str = "big", shade: str = "4", spacing: int = 1) -> Grid:
@@ -224,7 +223,7 @@ def _pack_chars(text: str, widths: Sequence[int], font: str, spacing: int) -> Li
     """Fill pages character by character, breaking words where needed."""
     pages: List[List[str]] = [[] for _ in widths]
     page = 0
-    for ch in text:
+    for i, ch in enumerate(text):
         if ch == " " and not pages[page]:
             continue  # no leading spaces on a fresh page
         candidate = pages[page] + [ch]
@@ -232,11 +231,13 @@ def _pack_chars(text: str, widths: Sequence[int], font: str, spacing: int) -> Li
             pages[page] = candidate
             continue
         page += 1
+        if page >= len(widths):
+            if ch == " " and not text[i:].strip():
+                break  # only trailing spaces were left over
+            raise ValueError("doesn't fit")
         if ch == " ":
-            if page >= len(widths):
-                break  # a trailing space that didn't fit is fine
             continue
-        if page >= len(widths) or text_width(ch, font, spacing) > widths[page]:
+        if text_width(ch, font, spacing) > widths[page]:
             raise ValueError("doesn't fit")
         pages[page] = [ch]
     for chars in pages:

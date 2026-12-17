@@ -11,6 +11,7 @@ quietly without it.
 from __future__ import annotations
 
 import datetime as dt
+import http.client
 import json
 import os
 import re
@@ -48,7 +49,7 @@ def get_token() -> Optional[str]:
         out = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=10)
         if out.returncode == 0 and out.stdout.strip():
             return out.stdout.strip()
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired):
         pass
     return None
 
@@ -62,11 +63,18 @@ def _request(url: str, token: str, body: Optional[dict] = None):
     })
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.loads(resp.read().decode())
+            raw = resp.read()
     except urllib.error.HTTPError as e:
-        raise GitHubError(f"GitHub said {e.code} {e.reason} for {url}") from e
+        raise GitHubError(f"GitHub said {e.code} {e.reason} for {url}") from None
     except urllib.error.URLError as e:
-        raise GitHubError(f"couldn't reach GitHub: {e.reason}") from e
+        raise GitHubError(f"couldn't reach GitHub: {e.reason}") from None
+    except (OSError, http.client.HTTPException) as e:  # timeouts, resets, TLS
+        raise GitHubError(f"couldn't reach GitHub: {e or type(e).__name__}") from None
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise GitHubError(f"unexpected reply from {url} (not JSON; a proxy in the way?)") \
+            from None
 
 
 def calendar(login: str, start: dt.date, end: dt.date, token: str
@@ -78,26 +86,29 @@ def calendar(login: str, start: dt.date, end: dt.date, token: str
         "to": f"{end.isoformat()}T23:59:59Z",
     }
     result = _request(f"{API}/graphql", token, {"query": CALENDAR_QUERY, "variables": variables})
-    if result.get("errors"):
-        raise GitHubError("; ".join(e.get("message", "?") for e in result["errors"]))
-    user = (result.get("data") or {}).get("user")
-    if not user:
-        raise GitHubError(f"no GitHub user called {login!r}")
-    out: Dict[dt.date, Tuple[int, int]] = {}
-    for week in user["contributionsCollection"]["contributionCalendar"]["weeks"]:
-        for day in week["contributionDays"]:
-            d = dt.date.fromisoformat(day["date"])
-            out[d] = (int(day["contributionCount"]), LEVELS.get(day["contributionLevel"], 0))
-    return out
+    try:
+        if result.get("errors"):
+            raise GitHubError("; ".join(str(e.get("message", "?")) for e in result["errors"]))
+        user = (result.get("data") or {}).get("user")
+        if not user:
+            raise GitHubError(f"no GitHub user called {login!r}")
+        out: Dict[dt.date, Tuple[int, int]] = {}
+        for week in user["contributionsCollection"]["contributionCalendar"]["weeks"]:
+            for day in week["contributionDays"]:
+                d = dt.date.fromisoformat(day["date"])
+                out[d] = (int(day["contributionCount"]), LEVELS.get(day["contributionLevel"], 0))
+        return out
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise GitHubError("GitHub's calendar reply wasn't in the expected shape") from None
 
 
 def account_emails(token: str) -> Optional[List[str]]:
     """Verified emails on the token's account, or None if the token can't see them."""
     try:
         emails = _request(f"{API}/user/emails", token)
-    except GitHubError:
+        return [e["email"].lower() for e in emails if e.get("verified")]
+    except (GitHubError, AttributeError, KeyError, TypeError):
         return None
-    return [e["email"].lower() for e in emails if e.get("verified")]
 
 
 def owner_from_remote(url: Optional[str]) -> Optional[str]:

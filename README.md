@@ -89,7 +89,7 @@ Use `--shade 1`-`4` for a single green, or `cycle` / `pulse` to vary the green l
   <img alt="HISTORY IS MALLEABLE spread over the 2016 and 2017 graphs" src="docs/years-light.svg">
 </picture>
 
-Only weeks whose seven days are all visible are used, so a drawing never loses a row at the edges. `--align left|center|right` and `--offset N` move it within the graph.
+Only weeks whose seven days are all visible and already over are used, so a drawing never loses a row at the edges and no commit is ever dated today or later. `--align left|center|right` and `--offset N` move it within the graph.
 
 ## Getting the shades right
 
@@ -133,7 +133,7 @@ New commits can take up to 24 hours to appear.
 
 ## Under the hood
 
-Commits go through `git fast-import`, so a year of art (a thousand-odd commits) takes under a second. Each day gets a small file, `canvas/YYYY/MM-DD.txt`, and every commit adds a line of lorem ipsum to it. Use `--content book.txt` to fill the commits with any text file instead, such as a public-domain book from Project Gutenberg; `git log --reverse` then reads it line by line.
+Commits are streamed into `git fast-import`, so a year of art (a thousand-odd commits) takes under a second and memory stays flat even for huge counts. Each day gets a small file, `canvas/YYYY/MM-DD.txt`, and every commit that day rewrites it with its own line of lorem ipsum, so `git log -p` shows them all. Use `--content book.txt` to fill the commits with any text file instead, such as a public-domain book from Project Gutenberg; `git log --reverse` then reads it line by line.
 
 ## Contributing art
 

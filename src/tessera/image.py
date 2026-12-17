@@ -72,10 +72,11 @@ def _unfilter(raw: bytes, height: int, stride: int, bpp: int) -> List[bytearray]
 
 
 def _samples(line: bytes, count: int, depth: int) -> List[int]:
+    """Raw sample values (16-bit samples stay 16-bit)."""
     if depth == 8:
         return list(line[:count])
     if depth == 16:
-        return [line[2 * i] for i in range(count)]  # keep the high byte
+        return [(line[2 * i] << 8) | line[2 * i + 1] for i in range(count)]
     out = []
     per_byte = 8 // depth
     mask = (1 << depth) - 1
@@ -88,6 +89,15 @@ def _samples(line: bytes, count: int, depth: int) -> List[int]:
 
 def decode_png(data: bytes) -> Tuple[int, int, List[RGBA]]:
     """Decode a non-interlaced PNG into (width, height, RGBA pixels)."""
+    try:
+        return _decode_png(data)
+    except ImageError:
+        raise
+    except (struct.error, IndexError, ValueError) as e:
+        raise ImageError(f"PNG is damaged: {e}") from None
+
+
+def _decode_png(data: bytes) -> Tuple[int, int, List[RGBA]]:
     if not data.startswith(PNG_SIGNATURE):
         raise ImageError("not a PNG file")
     pos = len(PNG_SIGNATURE)
@@ -126,9 +136,13 @@ def decode_png(data: bytes) -> Tuple[int, int, List[RGBA]]:
     except zlib.error as e:
         raise ImageError(f"PNG data is damaged: {e}")
     lines = _unfilter(raw, height, stride, bpp)
-    maxval = (1 << min(depth, 8)) - 1
+    if width * height > 40_000_000:
+        raise ImageError("that image is enormous; shrink it first")
+    maxval = (1 << depth) - 1
 
     def scale(v: int) -> int:
+        if depth == 16:
+            return v >> 8
         return v * 255 // maxval if depth < 8 else v
 
     pixels: List[RGBA] = []
@@ -139,19 +153,13 @@ def decode_png(data: bytes) -> Tuple[int, int, List[RGBA]]:
             if color == 0:
                 g = scale(px[0])
                 key = struct.unpack(">H", trns[:2])[0] if len(trns) >= 2 else None
-                if key is not None and depth == 16:
-                    key >>= 8
                 a = 0 if key is not None and px[0] == key else 255
                 pixels.append((g, g, g, a))
             elif color == 2:
                 a = 255
-                if len(trns) >= 6:
-                    key = struct.unpack(">HHH", trns[:6])
-                    if depth == 16:
-                        key = tuple(k >> 8 for k in key)
-                    if tuple(px) == key:
-                        a = 0
-                pixels.append((px[0], px[1], px[2], a))
+                if len(trns) >= 6 and tuple(px) == struct.unpack(">HHH", trns[:6]):
+                    a = 0
+                pixels.append((scale(px[0]), scale(px[1]), scale(px[2]), a))
             elif color == 3:
                 idx = px[0]
                 if idx >= len(palette):
@@ -160,9 +168,10 @@ def decode_png(data: bytes) -> Tuple[int, int, List[RGBA]]:
                 a = trns[idx] if idx < len(trns) else 255
                 pixels.append((r, g, b, a))
             elif color == 4:
-                pixels.append((px[0], px[0], px[0], px[1]))
+                g = scale(px[0])
+                pixels.append((g, g, g, scale(px[1])))
             else:
-                pixels.append((px[0], px[1], px[2], px[3]))
+                pixels.append((scale(px[0]), scale(px[1]), scale(px[2]), scale(px[3])))
     return width, height, pixels
 
 
@@ -172,10 +181,13 @@ def _load_with_pillow(path: Path) -> Tuple[int, int, List[RGBA]]:
     except ImportError:
         raise ImageError(f"{path.name}: only PNG and .txt art work out of the box; "
                          "install Pillow for other formats (pip install pillow)")
-    with Image.open(path) as im:
-        im = im.convert("RGBA")
-        get = getattr(im, "get_flattened_data", None) or im.getdata
-        return im.width, im.height, [tuple(p) for p in get()]
+    try:
+        with Image.open(path) as im:
+            im = im.convert("RGBA")
+            get = getattr(im, "get_flattened_data", None) or im.getdata
+            return im.width, im.height, [tuple(p) for p in get()]
+    except (OSError, ValueError) as e:
+        raise ImageError(f"{path.name}: can't read this image ({e})") from None
 
 
 # --------------------------------------------------------------------------
@@ -232,8 +244,12 @@ def to_grid(width: int, height: int, pixels: Sequence[RGBA], out_width: Optional
 def load(path: str, width: Optional[int] = None, invert: bool = False,
          cutoff: float = 0.12) -> Grid:
     """Load a PNG (or, with Pillow, any image) or a .txt art file."""
+    if not 0 <= cutoff < 1:
+        raise ImageError("--cutoff must be at least 0 and below 1")
+    if width is not None and width < 1:
+        raise ImageError("--width must be at least 1")
     p = Path(path)
-    if not p.exists():
+    if not p.is_file():
         raise ImageError(f"{path}: no such file")
     if p.suffix.lower() in (".txt", ".art"):
         lines = [line.rstrip("\n") for line in p.read_text(encoding="utf-8").splitlines()]

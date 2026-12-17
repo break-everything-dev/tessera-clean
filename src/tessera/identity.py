@@ -32,8 +32,10 @@ class Identity:
         return f"{self.name} <{self.email}>"
 
 
-_BOT_NAMES = {"claude", "claude code", "claude agent", "claude[bot]", "github-actions",
-              "github-actions[bot]", "dependabot[bot]", "copilot", "copilot[bot]"}
+# Names refused only together with a no-reply style address (a person can be
+# called Claude; Claude the assistant commits from no-reply addresses).
+_ASSISTANT_NAMES = {"claude", "claude code", "claude agent", "copilot", "github copilot"}
+_BOT_NAMES = {"github-actions", "dependabot"}
 _BOT_EMAIL_DOMAINS = ("anthropic.com",)
 _BOT_EMAILS = {"noreply@github.com", "actions@github.com",
                "41898282+github-actions[bot]@users.noreply.github.com"}
@@ -41,18 +43,24 @@ _GENERIC = re.compile(r"@(localhost|.*\.local|.*\.localdomain|example\.(com|org|
 
 
 def git_config(key: str, cwd: Optional[str] = None) -> Optional[str]:
+    """Read a git setting. With no ``cwd`` only global/system config is used, so
+    the identity of whatever repo you happen to be standing in can't leak in."""
+    cmd = ["git", "config", "--get", key] if cwd else ["git", "config", "--global", "--get", key]
     try:
-        out = subprocess.run(["git", "config", "--get", key], cwd=cwd, capture_output=True,
-                             text=True, check=False)
+        out = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False)
+        value = out.stdout.strip()
+        if not value and not cwd:
+            out = subprocess.run(["git", "config", "--system", "--get", key],
+                                 capture_output=True, text=True, check=False)
+            value = out.stdout.strip()
     except (FileNotFoundError, NotADirectoryError):
         return None
-    value = out.stdout.strip()
     return value or None
 
 
 def resolve(name: Optional[str], email: Optional[str], repo: Optional[str] = None) -> Identity:
     import os
-    cwd = repo if repo and os.path.isdir(repo) else None
+    cwd = repo if repo and os.path.isdir(os.path.join(repo, ".git")) else None
     name = name or git_config("user.name", cwd)
     email = email or git_config("user.email", cwd)
     if not name or not email:
@@ -66,14 +74,26 @@ def resolve(name: Optional[str], email: Optional[str], repo: Optional[str] = Non
 
 
 def validate(identity: Identity, allow_example: bool = False) -> Identity:
-    name, email = identity.name, identity.email
+    name, email = identity.name.strip(), identity.email.strip()
+    if not name:
+        raise IdentityError("the name is empty; pass --name")
     for field, value in (("name", name), ("email", email)):
         if any(c in value for c in "<>\n\r"):
             raise IdentityError(f"the {field} can't contain <, > or line breaks")
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise IdentityError(f"the {field} has characters that can't be saved") from None
     if "@" not in email or email.startswith("@") or email.endswith("@"):
         raise IdentityError(f"{email!r} doesn't look like an email address")
     lowered = email.lower()
-    if (name.lower() in _BOT_NAMES or lowered in _BOT_EMAILS
+    lname = " ".join(name.lower().split())
+    local = lowered.split("@", 1)[0]
+    noreply = (("noreply" in lowered or "no-reply" in lowered)
+               and not lowered.endswith("@users.noreply.github.com"))
+    if (lname in _BOT_NAMES or lname.endswith("[bot]") or "[bot]" in local
+            or (lname in _ASSISTANT_NAMES and noreply)
+            or lowered in _BOT_EMAILS
             or any(lowered.endswith("@" + d) or lowered.endswith("." + d)
                    for d in _BOT_EMAIL_DOMAINS)):
         raise IdentityError(
@@ -85,4 +105,4 @@ def validate(identity: Identity, allow_example: bool = False) -> Identity:
             f"{email} can't be linked to a GitHub account, so nothing would show up.\n"
             "Use an email from https://github.com/settings/emails."
         )
-    return identity
+    return Identity(name, email)

@@ -148,9 +148,19 @@ class CalendarTests(unittest.TestCase):
         # The current week isn't over yet on a Friday.
         self.assertNotIn(52, cols)
 
-    def test_rolling_on_saturday_includes_this_week(self):
-        page = rolling_page(dt.date(2026, 6, 20))
-        self.assertIn(52, page.usable)
+    def test_today_is_never_painted(self):
+        # Saturday: this week ends today, so it still isn't paintable.
+        sat = dt.date(2026, 6, 20)
+        self.assertNotIn(52, rolling_page(sat).usable)
+        # Sunday: last week is complete and in the past, so it is.
+        sun = dt.date(2026, 6, 21)
+        page = rolling_page(sun)
+        self.assertIn(51, page.usable)
+        self.assertEqual(page.date_of(51, 6), sat)
+        for today in (sat, sun, TODAY, dt.date(2026, 1, 3)):
+            for page in parse_where("rolling", today) + [year_page(today.year, today)]:
+                for c in page.usable:
+                    self.assertLess(page.date_of(c, 6), today)
 
     def test_year_pages(self):
         y2023 = year_page(2023, TODAY)  # starts on a Sunday
@@ -422,6 +432,151 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(cal[dt.date(2019, 1, 7)], (8, 4))
 
 
+class RegressionTests(unittest.TestCase):
+    """Bugs found in review; each must stay fixed."""
+
+    def test_text_is_never_silently_dropped(self):
+        with self.assertRaises(ValueError):
+            fonts.render_pages("ABCDEFGHI J", [51])
+        code, _, err = run_cli("preview", "--text", "ABCDEFGHI J", "--where", "2019",
+                               "--today", TODAY.isoformat())
+        self.assertEqual(code, 1)
+        self.assertIn("tessera:", err)
+        # Trailing spaces alone are fine.
+        self.assertEqual(fonts.render_pages("HI   ", [51])[0].width, fonts.text_width("HI"))
+
+    def test_network_failures_are_clean(self):
+        import http.client
+        for exc in (TimeoutError("timed out"), ConnectionResetError("reset"),
+                    http.client.RemoteDisconnected("gone"), OSError("ssl")):
+            with mock.patch("urllib.request.urlopen", side_effect=exc):
+                with self.assertRaises(github.GitHubError):
+                    github.calendar("ada", dt.date(2019, 1, 1), dt.date(2019, 2, 1), "t")
+                self.assertIsNone(github.account_emails("t"))
+
+    def test_odd_replies_are_clean(self):
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        for body in (b"<html>proxy</html>", b"[]", b'{"data": {"user": {"x": 1}}}'):
+            with mock.patch("urllib.request.urlopen", return_value=Resp(body)):
+                with self.assertRaises(github.GitHubError):
+                    github.calendar("ada", dt.date(2019, 1, 1), dt.date(2019, 2, 1), "t")
+        with mock.patch("urllib.request.urlopen", return_value=Resp(b'{"a": 1}')):
+            self.assertIsNone(github.account_emails("t"))
+
+    def test_missing_content_file_fails_before_anything_is_written(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = os.path.join(d, "art")
+            code, _, err = run_cli("paint", repo, "--yes", "--text", "I", "--where", "2019",
+                                   "--content", os.path.join(d, "nope.txt"),
+                                   "--name", ARTIST.name, "--email", ARTIST.email,
+                                   "--no-email-check", "--today", TODAY.isoformat())
+            self.assertEqual(code, 1)
+            self.assertIn("no such file", err)
+            self.assertFalse(os.path.exists(repo))
+
+    def test_file_system_mistakes_are_clean(self):
+        with tempfile.TemporaryDirectory() as d:
+            afile = os.path.join(d, "afile")
+            open(afile, "w").close()
+            t = ["--today", TODAY.isoformat()]
+            ident = ["--name", ARTIST.name, "--email", ARTIST.email, "--no-email-check", "--yes"]
+            for argv in (["preview", "--image", d] + t,
+                         ["preview", "--svg", d] + t,
+                         ["preview", "--svg", os.path.join(d, "no", "x.svg")] + t,
+                         ["preview", "--image", afile] + t,
+                         ["preview", "--image", "examples/smile.png", "--cutoff", "1.0"] + t,
+                         ["verify", os.path.join(d, "missing")],
+                         ["verify", afile],
+                         ["paint", afile] + ident + t):
+                code, _, err = run_cli(*argv)
+                self.assertEqual(code, 1, argv)
+                self.assertTrue(err.startswith("tessera:"), (argv, err))
+
+    def test_bad_numbers_are_rejected_by_the_parser(self):
+        for argv in (["preview", "--unit", "-3"], ["preview", "--unit", "0"],
+                     ["preview", "--ladder", "1,2"], ["preview", "--shade", "abc"],
+                     ["preview", "--spacing", "-20"]):
+            with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+                cli.main(argv)
+            self.assertNotIn("Traceback", err.getvalue())
+
+    def test_where_errors_are_readable(self):
+        with self.assertRaises(ValueError) as ctx:
+            parse_where("abc", TODAY)
+        self.assertIn("2014-2016", str(ctx.exception))
+
+    def test_bad_branch_names(self):
+        for bad in ("-x", "a..b", "with space"):
+            with self.assertRaises(painter.PaintError):
+                painter.check_branch_name(bad)
+        painter.check_branch_name("main")
+
+    def test_big_days_stream_and_stay_in_their_day(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = os.path.join(d, "art")
+            pages = parse_where("2019", TODAY)
+            plan = Plan(place(pages, [Grid.from_strings(["#"])]), unit=250)  # 2000 commits
+            painter.paint(repo, plan, ARTIST, content.lorem())
+            days = subprocess.run(["git", "log", "--format=%ad", "--date=format:%Y-%m-%d"],
+                                  cwd=repo, capture_output=True, text=True).stdout.split()
+            self.assertEqual(len(days), 2000)
+            self.assertEqual(set(days), {next(iter(plan.levels)).isoformat()})
+
+
+class IdentityRegressionTests(unittest.TestCase):
+    def test_people_called_claude_are_fine(self):
+        validate(Identity("Claude", "claude@tessera-tests.invalid"))
+        validate(Identity("Claude", "1234+claude@users.noreply.github.com"))
+
+    def test_more_bots_refused(self):
+        for who in (Identity("Ada", "209825114+claude[bot]@users.noreply.github.com"),
+                    Identity("renovate[bot]", "2+renovate[bot]@users.noreply.github.com"),
+                    Identity("Claude", "noreply@claude.ai"),
+                    Identity("  ", "me@tessera-tests.invalid")):
+            with self.assertRaises(IdentityError, msg=str(who)):
+                validate(who)
+
+    def test_outside_a_repo_only_global_config_is_read(self):
+        from tessera import identity
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(["git", "init", "-q"], cwd=work, check=True)
+            subprocess.run(["git", "config", "user.name", "Work Person"], cwd=work, check=True)
+            old = os.getcwd()
+            os.chdir(work)
+            try:
+                self.assertNotEqual(identity.git_config("user.name"), "Work Person")
+                self.assertEqual(identity.git_config("user.name", cwd=work), "Work Person")
+            finally:
+                os.chdir(old)
+
+    def test_sixteen_bit_transparency_uses_all_sixteen_bits(self):
+        import struct
+        import zlib
+        raw = b"\x00" + struct.pack(">HH", 0x1234, 0x1299)
+        ihdr = struct.pack(">IIBBBBB", 2, 1, 16, 0, 0, 0, 0)
+
+        def chunk(kind, body):
+            return (struct.pack(">I", len(body)) + kind + body
+                    + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF))
+
+        png = (image.PNG_SIGNATURE + chunk(b"IHDR", ihdr)
+               + chunk(b"tRNS", struct.pack(">H", 0x1234))
+               + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+        _, _, px = image.decode_png(png)
+        self.assertEqual(px[0][3], 0)
+        self.assertEqual(px[1][3], 255)
+
+    def test_damaged_png_is_a_clean_error(self):
+        with self.assertRaises(image.ImageError):
+            image.decode_png(image.PNG_SIGNATURE + b"\x00\x00\x00\x0dIHDR\x00\x01")
+
+
 class CliTests(unittest.TestCase):
     def test_preview_default(self):
         code, out, _ = run_cli("preview", "--ascii", "--today", TODAY.isoformat())
@@ -435,9 +590,10 @@ class CliTests(unittest.TestCase):
             code, _, _ = run_cli("preview", "--text", "HI", "--where", "2019", "--svg", path,
                                  "--today", TODAY.isoformat())
             self.assertEqual(code, 0)
-            text = open(path).read()
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
             self.assertTrue(text.startswith("<svg"))
-            self.assertIn("#216e39", open(path).read().replace("#39d353", "#216e39"))
+            self.assertIn("#39d353", text)  # darkest green, dark theme
 
     def test_gallery(self):
         code, out, _ = run_cli("gallery", "--ascii")
