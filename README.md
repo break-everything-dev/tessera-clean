@@ -1,0 +1,146 @@
+# Tessera
+
+**Draw on your GitHub contribution graph.** Text, pixel art, any picture, all from one throwaway repo. Delete the repo and the drawing is gone.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/snail-dark.svg">
+  <img alt="A pixel snail crawling across a GitHub contribution graph towards a flower, its trail fading behind it" src="docs/snail-light.svg">
+</picture>
+
+*tessera (Latin): one small tile of a mosaic.*
+
+## Why this works
+
+The green squares on your profile are counted from commits, and every commit carries a date and an author that git lets you type in yourself. GitHub's graph believes whatever it's told. Tessera makes hundreds of commits with hand-picked dates in a single repo of yours, so the squares light up in the pattern you choose.
+
+It's a toy, and also a small lesson: a contribution graph (or a commit history) only shows what someone wrote into it. That's what signed commits are for. Tessera's commits are unsigned, so none of them get GitHub's *Verified* badge.
+
+## Install
+
+You need Python 3.9 or newer and git. Tessera has no other dependencies.
+
+```sh
+pipx install git+https://github.com/break-everything-dev/tessera
+# or: pip install git+https://github.com/break-everything-dev/tessera
+```
+
+Or run it straight from a clone: `PYTHONPATH=src python -m tessera --help`.
+
+## Quick start
+
+```sh
+tessera preview                     # the snail, on your profile's last-year view
+tessera gallery                     # everything built in
+```
+
+When you like what you see:
+
+1. **Create an empty repo on GitHub** (no README, no licence, nothing, because those would add a square for today). Make it public. If you make it private, turn on *Private contributions* in your profile settings or nothing will show.
+2. **Paint it** into a local folder, using the email on your GitHub account:
+   ```sh
+   git clone https://github.com/YOU/art.git
+   tessera paint art --email you@example.com
+   ```
+   Tessera shows the plan, the author and the commit count, and asks before writing anything.
+3. **Push it**: `git -C art push -u origin main` (or add `--push` to the paint command).
+4. **Wait.** GitHub can take up to a day to redraw the graph.
+5. **Check it**: `tessera verify art` compares what you painted with what GitHub actually shows.
+
+## What you can draw
+
+**Built-in art.** `--art NAME`. Every piece is either original to this project or a generic subject:
+
+| name | what it is |
+|---|---|
+| `snail` (default) | Tessera's mascot, heading for a flower, its trail fading behind it |
+| `hearts` | a row of hearts in every shade |
+| `heartbeat` | three beats of a heart monitor trace |
+| `wave` | an ocean wave |
+| `gliders` | a Game of Life glider, eight real generations |
+| `mosaic` | random 2x2 tiles |
+| `calibration` | equal bands of all four shades, for testing how GitHub shades you |
+
+**Text.** `--text "GIT LIES"`. Two fonts, both drawn for this project:
+
+- `--font big` is 5x7 and fills the full height: about 8 letters a year.
+- `--font small` is 3x5: about 13 letters a year.
+
+Use `--shade 1`-`4` for a single green, or `cycle` / `pulse` to vary the green letter by letter.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/text-dark.svg">
+  <img alt="GIT LIES in block letters on the 2019 graph" src="docs/text-light.svg">
+</picture>
+
+**Pictures.** `--image file.png`. Darker pixels become darker greens and transparent pixels stay empty; `--invert` flips that. A PNG that is exactly **7 pixels tall** is used pixel for pixel, so you can draw a 51x7 image in any paint program and get exactly that. Taller images are shrunk (`--width N` sets the width). PNGs are decoded without any libraries. Other formats work if Pillow is installed.
+
+**Text art.** A `.txt` file with up to 7 lines, using `0`-`4` for shades (or `.` `:` `+` `*` `#`). See [`examples/rocket.txt`](examples/rocket.txt).
+
+## Where it goes
+
+`--where` picks which graph you draw on:
+
+- `rolling` (the default) is the view everyone sees on your profile: the last year. It **scrolls one column left every Sunday**, so the drawing slowly slides off the edge. Tessera right-aligns it so it lasts as long as possible, and tells you how long that is.
+- A year, like `--where 2019`, is the view you get by picking that year on your profile. It never moves. Old years are usually empty, which makes a clean canvas.
+- Several years, like `--where 2016-2017` or `--where 2014,2018`, spread a long message out. Words stay whole where they can, and a letter is never cut in half.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/years-dark.svg">
+  <img alt="HISTORY IS MALLEABLE spread over the 2016 and 2017 graphs" src="docs/years-light.svg">
+</picture>
+
+Only weeks whose seven days are all visible are used, so a drawing never loses a row at the edges. `--align left|center|right` and `--offset N` move it within the graph.
+
+## Getting the shades right
+
+GitHub doesn't publish how it picks a shade. Its staff have said the cut-offs are worked out for each person from their last 365 days, using quartiles once outliers are removed. In practice a day's shade depends on how it compares with your busiest days. So Tessera gives each shade a commit count from a ladder:
+
+| shade | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| commits | 1 x unit | 3 x unit | 5 x unit | 8 x unit |
+
+Your real commits share the graph with the art. If one real day is busier than the art's darkest squares, it sets the scale and the art comes out pale. The fix is a bigger unit:
+
+- `--auto-unit` looks up your busiest real day on GitHub and picks a unit big enough that real activity shows as the palest shade.
+- `--baseline N` does the same if you already know your busiest day had N contributions.
+- `--unit N` and `--ladder 1,3,5,8` set the numbers by hand.
+
+After pushing, `tessera verify` shows the graph as GitHub drew it, counts the squares that match, and prints the contribution counts GitHub is currently using for each shade.
+
+## Making it go away
+
+**Delete the repo on GitHub.** That removes every square it drew and touches nothing else. `tessera wipe art` prints the link, and `tessera wipe art --delete-remote` does it with the GitHub CLI (which asks you to confirm).
+
+Force-pushing a different history into the same repo is *not* enough: GitHub can keep counting the old commits. To redraw, delete the repo, create a new empty one, and paint again.
+
+## The rules GitHub plays by
+
+From GitHub's documentation, a commit only counts if:
+
+- its **author email** is on your GitHub account (your `users.noreply.github.com` address works);
+- it is on the repo's **default branch** (Tessera uses `main`; change it with `--branch`);
+- the repo is **not a fork**;
+- the day is read from the **author date**, in the time zone written into the commit. Tessera writes noon-ish UTC with a `+0000` zone, so the day is never ambiguous.
+
+New commits can take up to 24 hours to appear.
+
+## Guard rails
+
+- Tessera paints only as **you**. It refuses AI-assistant and bot identities (Claude, GitHub Actions, Dependabot, …) and addresses GitHub can't link to anyone (`@localhost`, `.local`, `example.com`), so an agent's sandbox can't quietly sign your art as itself.
+- It needs no credentials. Pushing uses whatever login git already has. A token (`GITHUB_TOKEN`, `GH_TOKEN` or `gh auth login`) is only used to read your calendar for `verify` and `--auto-unit`, and to check that your email is on your account.
+- It writes only to the art repo you point it at, refuses a folder with uncommitted changes, and asks before painting (`--yes` skips the question, `--dry-run` shows the plan and stops).
+- The art repo gets a README saying plainly that it's a drawing.
+
+## Under the hood
+
+Commits go through `git fast-import`, so a year of art (a thousand-odd commits) takes under a second. Each day gets a small file, `canvas/YYYY/MM-DD.txt`, and every commit adds a line of lorem ipsum to it. Use `--content book.txt` to fill the commits with any text file instead, such as a public-domain book from Project Gutenberg; `git log --reverse` then reads it line by line.
+
+## Contributing art
+
+Pull requests for new built-in art are welcome. The one rule is: **original designs or generic subjects only**. No characters, sprites or logos from games, films or brands. That keeps the project free of takedown notices.
+
+Run the tests with `python -m unittest discover -s tests`.
+
+## Licence
+
+[The Unlicense](LICENSE): public domain. Do what you like with it.

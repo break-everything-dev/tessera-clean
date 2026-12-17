@@ -1,0 +1,444 @@
+"""Command line interface: tessera preview | paint | verify | gallery | wipe."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import os
+import shutil
+import subprocess
+import sys
+from typing import Dict, List, Optional
+
+from . import __version__, art, content, fonts, github, image, painter
+from .calendar import ROLLING, Page, parse_where
+from .grid import Grid
+from .identity import IdentityError, resolve, validate
+from .plan import (DEFAULT_LADDER, DEFAULT_UNIT, Plan, parse_ladder, place, split_for_pages,
+                   unit_for_baseline)
+from .render import PALETTES, _rgb, svg, terminal
+
+EXAMPLES = """\
+examples:
+  tessera preview                              the snail, on your last year
+  tessera preview --text "HELLO" --where 2019  block letters on the 2019 graph
+  tessera preview --image me.png --svg out.svg render a picture to an SVG file
+  tessera paint ~/art --yes --push             draw it for real and push
+  tessera verify ~/art                         compare with what GitHub drew
+  tessera wipe ~/art                           how to make it all go away
+"""
+
+
+class CliError(Exception):
+    pass
+
+
+def _today(args) -> dt.date:
+    if getattr(args, "today", None):
+        return dt.date.fromisoformat(args.today)
+    return dt.datetime.now(dt.timezone.utc).date()
+
+
+def _use_color(args) -> bool:
+    return (not getattr(args, "ascii", False) and sys.stdout.isatty()
+            and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb")
+
+
+# --------------------------------------------------------------------------
+# argument groups shared by preview and paint
+# --------------------------------------------------------------------------
+def add_source(sp: argparse.ArgumentParser) -> None:
+    g = sp.add_argument_group("what to draw (pick one; default: --art snail)")
+    mx = g.add_mutually_exclusive_group()
+    mx.add_argument("--art", metavar="NAME", help="built-in picture (see `tessera gallery`)")
+    mx.add_argument("--text", metavar="TEXT", help="write TEXT in block letters")
+    mx.add_argument("--image", metavar="FILE",
+                    help="a PNG (or .txt art; other formats with Pillow). 7px tall = exact pixels")
+    g.add_argument("--font", choices=list(fonts.FONTS), default="big",
+                   help="big = 5x7 (~8 letters a year), small = 3x5 (~13)")
+    g.add_argument("--shade", default="4", metavar="1-4|cycle|pulse",
+                   help="shade for text (default 4, the darkest)")
+    g.add_argument("--spacing", type=int, default=1, help="empty columns between letters")
+    g.add_argument("--width", type=int, metavar="N", help="resize the image to N columns")
+    g.add_argument("--invert", action="store_true", help="light pixels become dark greens")
+    g.add_argument("--cutoff", type=float, default=0.12,
+                   help="image pixels lighter than this (0-1) stay empty (default 0.12)")
+
+
+def add_where(sp: argparse.ArgumentParser) -> None:
+    g = sp.add_argument_group("where on the graph")
+    g.add_argument("--where", default=ROLLING, metavar="rolling|YEAR|Y1-Y2|Y1,Y2",
+                   help="rolling = your profile's default last-year view (scrolls weekly); "
+                        "a year stays put forever; several years spread a long message")
+    g.add_argument("--align", choices=["left", "center", "right"],
+                   help="default: right on rolling (lasts longest), center on years")
+    g.add_argument("--offset", type=int, metavar="N", help="exact columns from the left edge")
+    g.add_argument("--today", metavar="YYYY-MM-DD", help=argparse.SUPPRESS)
+
+
+def build_grids(args, pages: List[Page]) -> List[Grid]:
+    if args.text is not None:
+        if not args.text.strip():
+            raise CliError("--text is empty")
+        return fonts.render_pages(args.text, [p.width for p in pages], font=args.font,
+                                  shade=args.shade, spacing=args.spacing)
+    if args.image:
+        grid = image.load(args.image, width=args.width, invert=args.invert, cutoff=args.cutoff)
+    else:
+        grid = art.get(args.art or art.DEFAULT_ART)
+    return split_for_pages(grid, pages)
+
+
+def build_placements(args):
+    pages = parse_where(args.where, _today(args))
+    grids = build_grids(args, pages)
+    return place(pages, grids, align=args.align, offset=args.offset)
+
+
+def show_pages(placements, plan_levels: Dict[dt.date, int], args, theme="dark") -> None:
+    color = _use_color(args)
+    for pl in placements:
+        print(terminal(pl.page, plan_levels, theme=theme, color=color))
+        print()
+
+
+def rolling_note(placements) -> Optional[str]:
+    for pl in placements:
+        if pl.page.label == ROLLING and pl.grid.width:
+            weeks = pl.offset + 1
+            return (f"note: the rolling view moves one column left every Sunday, so this "
+                    f"starts sliding off the left edge in about {weeks} week"
+                    f"{'s' if weeks != 1 else ''}. Use --where YEAR for a permanent spot.")
+    return None
+
+
+# --------------------------------------------------------------------------
+# commands
+# --------------------------------------------------------------------------
+def cmd_preview(args) -> int:
+    placements = build_placements(args)
+    plan = Plan(placements, unit=args.unit, ladder=args.ladder)
+    if args.svg:
+        title = args.text or (os.path.basename(args.image) if args.image else
+                              (args.art or art.DEFAULT_ART))
+        with open(args.svg, "w", encoding="utf-8") as f:
+            f.write(svg([pl.page for pl in placements], plan.levels, theme=args.theme,
+                        title=title))
+        print(f"wrote {args.svg}")
+        return 0
+    show_pages(placements, plan.levels, args, theme=args.theme)
+    print(plan.summary())
+    note = rolling_note(placements)
+    if note:
+        print(note)
+    return 0
+
+
+def _busiest_real_day(login: str, pages: List[Page], token: str) -> int:
+    busiest = 0
+    for page in pages:
+        cal = github.calendar(login, page.visible_from, page.visible_to, token)
+        busiest = max([busiest] + [c for c, _ in cal.values()])
+    return busiest
+
+
+def cmd_paint(args) -> int:
+    repo = os.path.abspath(os.path.expanduser(args.repo))
+    placements = build_placements(args)
+    pages = [pl.page for pl in placements]
+
+    who = validate(resolve(args.name, args.email, repo))
+    remote = painter.remote_url(repo) if os.path.isdir(os.path.join(repo, ".git")) else None
+    login = args.user or github.owner_from_remote(remote)
+
+    unit = args.unit
+    token = None
+    if args.auto_unit:
+        token = github.get_token()
+        if not token:
+            raise CliError("--auto-unit needs a GitHub token: set GITHUB_TOKEN or log in "
+                           "with `gh auth login`")
+        if not login:
+            raise CliError("--auto-unit needs to know your GitHub username: pass --user")
+        busiest = _busiest_real_day(login, pages, token)
+        unit = max(unit or 1, unit_for_baseline(busiest, args.ladder))
+        print(f"your busiest real day in that range had {busiest} contributions -> unit {unit}")
+    elif args.baseline is not None:
+        unit = unit_for_baseline(args.baseline, args.ladder)
+    unit = unit or DEFAULT_UNIT
+
+    plan = Plan(placements, unit=unit, ladder=args.ladder)
+    if not plan.levels:
+        raise CliError("the picture is empty; nothing to paint")
+
+    # Is that email actually on the account? Only checkable with a token.
+    token = token or (None if args.no_email_check else github.get_token())
+    if token and not args.no_email_check:
+        emails = github.account_emails(token)
+        if (emails is not None and who.email.lower() not in emails
+                and not who.email.lower().endswith("@users.noreply.github.com")):
+            print(f"warning: {who.email} isn't a verified email on the GitHub account behind "
+                  "your token, so these commits may not count. Check "
+                  "https://github.com/settings/emails\n", file=sys.stderr)
+
+    show_pages(placements, plan.levels, args)
+    print(plan.summary())
+    print(f"author:  {who}")
+    print(f"repo:    {repo}  (branch {args.branch})")
+    note = rolling_note(placements)
+    if note:
+        print(note)
+    if args.dry_run:
+        print("dry run: nothing written")
+        return 0
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise CliError("not a terminal, so I can't ask; re-run with --yes to go ahead")
+        answer = input("paint it? [y/N] ").strip().lower()
+        if answer not in ("y", "yes"):
+            print("left alone")
+            return 1
+
+    label = "lorem ipsum" if args.content == "lorem" else \
+        f"lines from {os.path.basename(args.content)}"
+    n = painter.paint(repo, plan, who, content.source(args.content, args.seed), args.branch,
+                      content_label=label)
+    print(f"painted {n} commits into {repo}")
+    if args.push:
+        painter.push(repo, args.branch)
+        print("pushed. GitHub can take up to a day to redraw the graph; then run "
+              f"`tessera verify {args.repo}`")
+    elif not painter.remote_url(repo):
+        print("next: create an EMPTY repo on GitHub (no README), then\n"
+              f"  git -C {repo} remote add origin https://github.com/YOU/REPO.git\n"
+              f"  git -C {repo} push -u origin {args.branch}")
+    else:
+        print(f"next: git -C {repo} push -u origin {args.branch}")
+    return 0
+
+
+def cmd_verify(args) -> int:
+    repo = os.path.abspath(os.path.expanduser(args.repo))
+    plans = painter.load_plans(repo)
+    if not plans:
+        raise CliError(f"no Tessera paint recorded in {repo}")
+    expected: Dict[dt.date, int] = {}
+    labels: List[str] = []
+    for p in plans:
+        for d, v in p.levels.items():
+            expected[d] = max(expected.get(d, 0), v)
+        for label in getattr(p, "page_labels", []):
+            if label not in labels:
+                labels.append(label)
+    login = args.user or github.owner_from_remote(painter.remote_url(repo))
+    if not login:
+        raise CliError("couldn't tell your GitHub username from the remote; pass --user")
+    token = github.get_token()
+    if not token:
+        raise CliError("verify needs a GitHub token: set GITHUB_TOKEN or `gh auth login`")
+    today = _today(args)
+    years = [label for label in labels if label != ROLLING]
+    pages: List[Page] = []
+    if ROLLING in labels or not labels:
+        pages += parse_where(ROLLING, today)
+    if years:
+        pages += parse_where(",".join(years), today)
+
+    ok = light = dark = unseen = gone = 0
+    noise = 0
+    checked: set = set()
+    seen_counts: Dict[int, List[int]] = {1: [], 2: [], 3: [], 4: []}
+    color = _use_color(args)
+    for page in pages:
+        cal = github.calendar(login, page.visible_from, page.visible_to, token)
+        actual = {d: lv for d, (c, lv) in cal.items()}
+        for d, (c, lv) in cal.items():
+            if lv:
+                seen_counts[lv].append(c)
+            if d not in expected and c and page.is_visible(d):
+                noise += 1
+        print(terminal(page, actual, theme=args.theme, color=color))
+        print()
+        for d, want in expected.items():
+            if not page.is_visible(d) or d in checked:
+                continue
+            checked.add(d)
+            count, got = cal.get(d, (0, 0))
+            if count == 0:
+                unseen += 1
+            elif got == want:
+                ok += 1
+            elif got < want:
+                light += 1
+            else:
+                dark += 1
+    gone = sum(1 for d in expected if not any(p.is_visible(d) for p in pages))
+    total = ok + light + dark + unseen
+    print(f"{ok}/{total} squares match"
+          + (f", {light} too light" if light else "")
+          + (f", {dark} too dark" if dark else "")
+          + (f", {unseen} not counted yet" if unseen else ""))
+    if gone:
+        print(f"{gone} painted squares have scrolled out of view")
+    if noise:
+        print(f"{noise} other days have real activity on the same graph")
+    cut = ", ".join(f"shade {lv}: {min(cs)}-{max(cs)}" for lv, cs in seen_counts.items() if cs)
+    if cut:
+        print(f"GitHub's shades for you right now (contributions per day): {cut}")
+    if total and unseen == total:
+        print("\nnone of the art is counted yet. Check that you pushed, that the branch is the "
+              "repo's default branch, that the commit email is on your account, and give it "
+              "up to 24 hours.")
+    elif light > dark and light:
+        print("\nsome art is lighter than planned: a busy real day is probably setting the "
+              "scale. Wipe and repaint with --auto-unit (or a bigger --unit).")
+    elif dark:
+        print("\nsome art is darker than planned; a smaller --unit or a gentler --ladder "
+              "such as 1,2,3,4 may fit your graph better.")
+    return 0 if total and ok == total else 2
+
+
+def cmd_gallery(args) -> int:
+    color = _use_color(args)
+    shades = " ░▒▓█"
+    for name, (desc, make) in art.GALLERY.items():
+        g = make()
+        print(f"{name}{' (default)' if name == art.DEFAULT_ART else ''}: {desc} "
+              f"[{g.width}x7]")
+        for row in g.rows:
+            if color:
+                line = "".join(
+                    "\x1b[38;2;{};{};{}m■\x1b[0m".format(*_rgb(PALETTES["dark"][v])) if v
+                    else " " for v in row)
+            else:
+                line = "".join(shades[v] for v in row)
+            print("  " + line.rstrip())
+        print()
+    for font in fonts.FONTS:
+        print(f"font {font}: {fonts.charset(font)}")
+    return 0
+
+
+def cmd_wipe(args) -> int:
+    repo = os.path.abspath(os.path.expanduser(args.repo))
+    url = painter.remote_url(repo) if os.path.isdir(os.path.join(repo, ".git")) else None
+    slug = github.repo_from_remote(url)
+    print("Deleting the GitHub repo removes every square it drew; nothing else on your "
+          "profile is touched. (Force-pushing a new history isn't enough: GitHub can keep "
+          "counting the old commits.)")
+    if not slug:
+        print("I can't see a GitHub remote here. Delete the art repo from its Settings page "
+              "(Danger zone), then remove this folder.")
+        return 0
+    if not args.delete_remote:
+        print(f"\nTo delete it: https://github.com/{slug}/settings  (Danger zone)\n"
+              f"or: tessera wipe {args.repo} --delete-remote   (uses the GitHub CLI)\n"
+              f"Afterwards you can remove {repo}.")
+        return 0
+    if not shutil.which("gh"):
+        raise CliError(f"the GitHub CLI isn't installed; use https://github.com/{slug}/settings")
+    print(f"handing over to `gh repo delete {slug}`; it will ask you to confirm. If it says "
+          "you need the delete_repo scope, run `gh auth refresh -s delete_repo` first.")
+    return subprocess.call(["gh", "repo", "delete", slug])
+
+
+# --------------------------------------------------------------------------
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="tessera",
+        description="Draw on your GitHub contribution graph with backdated commits in one "
+                    "throwaway repo. Delete the repo and the drawing is gone.",
+        formatter_class=argparse.RawDescriptionHelpFormatter, epilog=EXAMPLES)
+    p.add_argument("--version", action="version", version=f"tessera {__version__}")
+    sub = p.add_subparsers(dest="command", metavar="COMMAND")
+    sub.required = True
+
+    calib = argparse.ArgumentParser(add_help=False)
+    cg = calib.add_argument_group("shading")
+    cg.add_argument("--unit", type=int, metavar="N",
+                    help=f"commits per ladder step (default {DEFAULT_UNIT})")
+    cg.add_argument("--ladder", type=parse_ladder, default=DEFAULT_LADDER, metavar="A,B,C,D",
+                    help="steps for shades 1-4 (default 1,3,5,8)")
+
+    sp = sub.add_parser("preview", parents=[calib], help="show the drawing; writes nothing",
+                        formatter_class=argparse.RawDescriptionHelpFormatter)
+    add_source(sp)
+    add_where(sp)
+    sp.add_argument("--theme", choices=["dark", "light"], default="dark")
+    sp.add_argument("--ascii", action="store_true", help="plain characters, no colour")
+    sp.add_argument("--svg", metavar="FILE", help="write an SVG picture instead")
+    sp.set_defaults(func=cmd_preview, unit=DEFAULT_UNIT)
+
+    sp = sub.add_parser("paint", parents=[calib], help="make the commits in an art repo")
+    sp.add_argument("repo", help="folder for the art repo (created if missing)")
+    add_source(sp)
+    add_where(sp)
+    ig = sp.add_argument_group("who the commits belong to (must be you)")
+    ig.add_argument("--name", help="default: git config user.name")
+    ig.add_argument("--email", help="default: git config user.email; must be on your account")
+    ig.add_argument("--user", metavar="LOGIN", help="your GitHub username (default: from the "
+                                                    "remote URL)")
+    sg = sp.add_argument_group("more shading")
+    sg.add_argument("--baseline", type=int, metavar="N",
+                    help="your busiest real day's contributions; sets the unit to match")
+    sg.add_argument("--auto-unit", action="store_true",
+                    help="look up your busiest real day on GitHub (needs a token)")
+    og = sp.add_argument_group("output")
+    og.add_argument("--content", default="lorem", metavar="lorem|FILE",
+                    help="text inside the commits: lorem ipsum, or lines of a text file")
+    og.add_argument("--seed", type=int, default=0, help="lorem ipsum variation")
+    og.add_argument("--branch", default="main", help="must be the repo's default branch")
+    og.add_argument("--push", action="store_true", help="git push when done")
+    og.add_argument("--yes", "-y", action="store_true", help="don't ask before painting")
+    og.add_argument("--dry-run", action="store_true", help="show the plan, write nothing")
+    og.add_argument("--no-email-check", action="store_true", help=argparse.SUPPRESS)
+    og.add_argument("--ascii", action="store_true", help="plain characters, no colour")
+    sp.set_defaults(func=cmd_paint)
+
+    sp = sub.add_parser("verify", help="compare the art with what GitHub actually shows")
+    sp.add_argument("repo", nargs="?", default=".", help="the art repo (default: here)")
+    sp.add_argument("--user", metavar="LOGIN", help="GitHub username (default: from remote)")
+    sp.add_argument("--theme", choices=["dark", "light"], default="dark")
+    sp.add_argument("--ascii", action="store_true")
+    sp.add_argument("--today", help=argparse.SUPPRESS)
+    sp.set_defaults(func=cmd_verify)
+
+    sp = sub.add_parser("gallery", help="list built-in art and fonts")
+    sp.add_argument("--ascii", action="store_true")
+    sp.set_defaults(func=cmd_gallery)
+
+    sp = sub.add_parser("wipe", help="how to remove the drawing (delete the repo)")
+    sp.add_argument("repo", nargs="?", default=".", help="the art repo (default: here)")
+    sp.add_argument("--delete-remote", action="store_true",
+                    help="delete the GitHub repo now with the GitHub CLI (asks first)")
+    sp.set_defaults(func=cmd_wipe)
+    return p
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:  # e.g. Windows code pages that have no "■"
+            stream.reconfigure(errors="replace")  # type: ignore[attr-defined]
+        except (AttributeError, ValueError):
+            pass
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except (CliError, IdentityError, ValueError, painter.PaintError, github.GitHubError,
+            image.ImageError) as e:
+        print(f"tessera: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nstopped", file=sys.stderr)
+        return 130
+    except BrokenPipeError:  # e.g. piped into `head`
+        try:
+            sys.stdout = open(os.devnull, "w")
+        except OSError:
+            pass
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

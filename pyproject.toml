@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tessera-graph"
+version = "0.1.0"
+description = "Draw text and pixel art on your GitHub contribution graph with backdated commits in one throwaway repo"
+readme = "README.md"
+license = { text = "Unlicense" }
+requires-python = ">=3.9"
+dependencies = []
+keywords = ["git", "github", "contributions", "pixel-art", "cli"]
+classifiers = [
+    "License :: OSI Approved :: The Unlicense (Unlicense)",
+    "Environment :: Console",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Version Control :: Git",
+]
+
+[project.optional-dependencies]
+images = ["pillow"]
+
+[project.scripts]
+tessera = "tessera.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/break-everything-dev/tessera"
+
+[tool.setuptools.packages.find]
+where = ["src"]

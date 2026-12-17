@@ -1,0 +1,501 @@
+"""Tests for Tessera. Run with: python -m unittest discover -s tests"""
+
+from __future__ import annotations
+
+import datetime as dt
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from tessera import art, cli, content, fonts, github, image, painter  # noqa: E402
+from tessera.calendar import parse_where, rolling_page, year_page  # noqa: E402
+from tessera.grid import HEIGHT, Grid, hconcat  # noqa: E402
+from tessera.identity import Identity, IdentityError, validate  # noqa: E402
+from tessera.plan import Plan, place, split_for_pages, unit_for_baseline  # noqa: E402
+
+TODAY = dt.date(2026, 6, 19)  # a Friday
+ARTIST = Identity("Ada Artist", "ada@tessera-tests.invalid")
+
+
+def run_cli(*argv):
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = cli.main(list(argv))
+    return code, out.getvalue(), err.getvalue()
+
+
+class GridTests(unittest.TestCase):
+    def test_from_strings_and_back(self):
+        g = Grid.from_strings(["1234", "#..#"])
+        self.assertEqual(g.width, 4)
+        self.assertEqual(g.rows[0], [1, 2, 3, 4])
+        self.assertEqual(g.rows[1], [4, 0, 0, 4])
+        self.assertEqual(g.rows[6], [0, 0, 0, 0])
+
+    def test_rejects_tall_art_and_bad_levels(self):
+        with self.assertRaises(ValueError):
+            Grid.from_strings(["#"] * 8)
+        with self.assertRaises(ValueError):
+            Grid([[5]] * HEIGHT)
+        with self.assertRaises(ValueError):
+            Grid.from_strings(["x"])
+
+    def test_hconcat_and_trim(self):
+        a = Grid.from_strings(["#"])
+        b = Grid.from_strings(["..#.."])
+        g = hconcat([a, b], gap=2)
+        self.assertEqual(g.width, 1 + 2 + 5)
+        self.assertEqual(g.trimmed().width, 6)
+
+
+class FontTests(unittest.TestCase):
+    def test_glyph_shapes(self):
+        for name, glyphs in fonts.FONTS.items():
+            tall = 7 if name == "big" else 5
+            for ch, rows in glyphs.items():
+                self.assertEqual(len(rows), tall, f"{name} {ch!r} height")
+                self.assertEqual(len({len(r) for r in rows}), 1, f"{name} {ch!r} ragged")
+                self.assertTrue(set("".join(rows)) <= {".", "#"}, f"{name} {ch!r} chars")
+
+    def test_fonts_cover_letters_and_digits(self):
+        for font in fonts.FONTS:
+            for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 !?.":
+                fonts.glyph(ch, font)
+
+    def test_lowercase_maps_to_capitals(self):
+        self.assertEqual(fonts.render("hi").rows, fonts.render("HI").rows)
+
+    def test_width_matches_render(self):
+        for text in ("HELLO", "GIT LIES", "A1!"):
+            for font in fonts.FONTS:
+                self.assertEqual(fonts.text_width(text, font), fonts.render(text, font).width)
+
+    def test_unknown_character(self):
+        with self.assertRaises(fonts.UnsupportedCharacter):
+            fonts.render("snow ☃")
+
+    def test_small_font_sits_in_the_middle(self):
+        g = fonts.render("H", "small")
+        self.assertEqual(g.rows[0], [0, 0, 0])
+        self.assertEqual(g.rows[6], [0, 0, 0])
+        self.assertEqual(g.rows[1], [4, 0, 4])
+
+    def test_pages_keep_words_whole(self):
+        pages = fonts.render_pages("HELLO WORLD", [40, 40])
+        self.assertEqual(pages[0].width, fonts.text_width("HELLO"))
+        self.assertEqual(pages[1].width, fonts.text_width("WORLD"))
+
+    def test_pages_break_words_when_they_must(self):
+        pages = fonts.render_pages("ABCDEFGHIJ", [30, 30, 30], font="big")
+        total = sum(p.width for p in pages)
+        self.assertGreater(total, 0)
+        self.assertTrue(all(p.width <= 30 for p in pages))
+
+    def test_pages_too_long(self):
+        with self.assertRaises(ValueError) as ctx:
+            fonts.render_pages("THIS WILL NEVER FIT IN ONE YEAR", [51])
+        self.assertIn("--font small", str(ctx.exception))
+
+    def test_cycle_shading_continues_across_pages(self):
+        a, b = fonts.render_pages("AA BB", [11, 11], shade="cycle")
+        levels_a = sorted({v for _, _, v in a.cells()})
+        levels_b = sorted({v for _, _, v in b.cells()})
+        self.assertEqual(levels_a, [2, 3])
+        self.assertEqual(levels_b, [2, 4])  # A=2 A=3 | B=4 B=2
+
+
+class ArtTests(unittest.TestCase):
+    def test_every_builtin_fits_a_year(self):
+        for name in art.GALLERY:
+            g = art.get(name)
+            self.assertGreater(g.count(), 0, name)
+            self.assertLessEqual(g.width, 51, f"{name} is too wide for some years")
+
+    def test_default_is_snail(self):
+        self.assertEqual(art.DEFAULT_ART, "snail")
+
+    def test_unknown_art(self):
+        with self.assertRaises(ValueError):
+            art.get("nope")
+
+    def test_gliders_really_glide(self):
+        # Generation 4 of a glider is generation 0 moved one down and one right.
+        g = art.gliders()
+        frame0 = {(x, y) for x, y, _ in g.slice(0, 5).cells()}
+        frame4 = {(x, y) for x, y, _ in g.slice(24, 29).cells()}
+        self.assertEqual({(x + 1, y + 1) for x, y in frame0}, frame4)
+
+
+class CalendarTests(unittest.TestCase):
+    def test_rolling_page(self):
+        page = rolling_page(TODAY)
+        self.assertEqual(page.ncols, 53)
+        self.assertEqual(page.first_sunday.weekday(), 6)
+        cols = page.usable
+        self.assertEqual(cols, list(range(cols[0], cols[-1] + 1)), "usable columns contiguous")
+        for c in cols:
+            for r in range(7):
+                d = page.date_of(c, r)
+                self.assertTrue(TODAY - dt.timedelta(days=364) <= d <= TODAY)
+        # The current week isn't over yet on a Friday.
+        self.assertNotIn(52, cols)
+
+    def test_rolling_on_saturday_includes_this_week(self):
+        page = rolling_page(dt.date(2026, 6, 20))
+        self.assertIn(52, page.usable)
+
+    def test_year_pages(self):
+        y2023 = year_page(2023, TODAY)  # starts on a Sunday
+        self.assertEqual(y2023.first_sunday, dt.date(2023, 1, 1))
+        self.assertEqual(y2023.width, 52)
+        y2024 = year_page(2024, TODAY)  # starts on a Monday
+        self.assertEqual(y2024.width, 51)
+        for page in (y2023, y2024):
+            for c in page.usable:
+                self.assertEqual(page.date_of(c, 0).year, page.date_of(c, 6).year)
+
+    def test_current_year_stops_today(self):
+        page = year_page(2026, TODAY)
+        last = page.usable[-1]
+        self.assertLessEqual(page.date_of(last, 6), TODAY)
+
+    def test_parse_where(self):
+        self.assertEqual([p.label for p in parse_where("2014-2016", TODAY)],
+                         ["2014", "2015", "2016"])
+        self.assertEqual([p.label for p in parse_where("2018,2014", TODAY)], ["2014", "2018"])
+        self.assertEqual(parse_where("rolling", TODAY)[0].label, "rolling")
+        with self.assertRaises(ValueError):
+            parse_where("2031", TODAY)
+
+
+class PlanTests(unittest.TestCase):
+    def test_counts_follow_the_ladder(self):
+        pages = parse_where("2019", TODAY)
+        grid = art.calibration()
+        plan = Plan(place(pages, [grid]), unit=3)
+        counts = set(plan.counts.values())
+        self.assertEqual(counts, {3, 9, 15, 24})
+
+    def test_unit_for_baseline(self):
+        self.assertEqual(unit_for_baseline(0), 1)
+        self.assertEqual(unit_for_baseline(2), 1)
+        self.assertEqual(unit_for_baseline(9), 5)
+
+    def test_alignment(self):
+        pages = parse_where("2019", TODAY)
+        g = Grid.from_strings(["#"])
+        left = place(pages, [g], align="left")[0]
+        right = place(pages, [g], align="right")[0]
+        self.assertEqual(left.offset, 0)
+        self.assertEqual(right.offset, pages[0].width - 1)
+        with self.assertRaises(ValueError):
+            place(pages, [g], offset=999)
+
+    def test_split_across_years(self):
+        pages = parse_where("2014-2015", TODAY)
+        wide = Grid.blank(80)
+        parts = split_for_pages(wide, pages)
+        self.assertEqual(sum(p.width for p in parts), 80)
+        with self.assertRaises(ValueError):
+            split_for_pages(Grid.blank(500), pages)
+
+    def test_every_painted_day_is_visible(self):
+        for where in ("rolling", "2024", "2015-2016"):
+            pages = parse_where(where, TODAY)
+            grids = split_for_pages(art.snail(), pages)
+            plan = Plan(place(pages, grids))
+            for d in plan.levels:
+                self.assertTrue(any(p.is_visible(d) for p in pages), f"{where}: {d}")
+
+    def test_round_trip(self):
+        pages = parse_where("2019", TODAY)
+        plan = Plan(place(pages, [art.hearts()]), unit=4)
+        again = Plan.from_json(plan.to_json())
+        self.assertEqual(again.levels, plan.levels)
+        self.assertEqual(again.unit, 4)
+
+
+class ImageTests(unittest.TestCase):
+    def write_png(self, w, h, pixels):
+        f = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+        f.write(image.encode_png(w, h, pixels))
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        return f.name
+
+    def test_png_round_trip(self):
+        px = [(x * 40 % 256, y * 30 % 256, 100, 255) for y in range(5) for x in range(6)]
+        w, h, back = image.decode_png(image.encode_png(6, 5, px))
+        self.assertEqual((w, h), (6, 5))
+        self.assertEqual(back, px)
+
+    def test_seven_pixel_tall_png_is_exact(self):
+        shades = [(255, 255, 255, 255), (200, 200, 200, 255), (130, 130, 130, 255),
+                  (70, 70, 70, 255), (0, 0, 0, 255)]
+        px = [shades[x % 5] for y in range(7) for x in range(10)]
+        g = image.load(self.write_png(10, 7, px))
+        self.assertEqual(g.width, 10)
+        self.assertEqual(g.rows[3], [0, 1, 2, 3, 4] * 2)
+
+    def test_tall_image_is_shrunk(self):
+        px = [(0, 0, 0, 255)] * (70 * 140)
+        g = image.load(self.write_png(140, 70, px))
+        self.assertEqual(g.width, 14)
+        self.assertEqual({v for row in g.rows for v in row}, {4})
+
+    def test_transparent_is_empty_and_invert(self):
+        px = [(0, 0, 0, 0)] * 7 + [(255, 255, 255, 255)] * 7
+        name = self.write_png(1, 14, px)
+        g = image.load(name)
+        self.assertEqual({v for row in g.rows for v in row}, {0})
+        inv = image.load(name, invert=True)
+        self.assertEqual([row[0] for row in inv.rows][-1], 4)
+        self.assertEqual([row[0] for row in inv.rows][0], 0)
+
+    def test_palette_png_matches_pillow(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow not installed")
+        im = Image.new("P", (9, 7))
+        im.putpalette([0, 0, 0, 255, 255, 255, 120, 120, 120] + [0] * 759)
+        for x in range(9):
+            for y in range(7):
+                im.putpixel((x, y), (x + y) % 3)
+        f = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        im.save(f.name)
+        with open(f.name, "rb") as fh:
+            w, h, ours = image.decode_png(fh.read())
+        with Image.open(f.name) as im2:
+            rgba = im2.convert("RGBA")
+            get = getattr(rgba, "get_flattened_data", None) or rgba.getdata
+            theirs = [tuple(p) for p in get()]
+        self.assertEqual(ours, theirs)
+
+    def test_text_art_file(self):
+        f = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
+        f.write("1234\n#..#\n")
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        g = image.load(f.name)
+        self.assertEqual(g.rows[0], [1, 2, 3, 4])
+
+
+class IdentityTests(unittest.TestCase):
+    def test_refuses_assistants_and_bots(self):
+        for who in (Identity("Claude", "noreply@anthropic.com"),
+                    Identity("Someone", "someone@anthropic.com"),
+                    Identity("claude[bot]", "bot-one@tessera-tests.invalid"),
+                    Identity("github-actions[bot]", "bot-two@tessera-tests.invalid")):
+            with self.assertRaises(IdentityError):
+                validate(who)
+
+    def test_accepts_people(self):
+        validate(ARTIST)
+        validate(Identity("Claude Monet", "monet@tessera-tests.invalid"))
+        validate(Identity("Me", "1234+me@users.noreply.github.com"))
+
+    def test_rejects_unlinkable_emails(self):
+        for email in ("me@localhost", "me@laptop.local", "nope", "me@example.com"):
+            with self.assertRaises(IdentityError):
+                validate(Identity("Me", email))
+
+
+class ContentTests(unittest.TestCase):
+    def test_lorem_is_reproducible(self):
+        a = content.lorem(3)
+        b = content.lorem(3)
+        self.assertEqual([next(a) for _ in range(20)], [next(b) for _ in range(20)])
+        self.assertTrue(next(content.lorem()).startswith("Lorem ipsum"))
+
+    def test_file_lines_cycle(self):
+        f = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
+        f.write("one\n\ntwo\n")
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        src = content.source(f.name)
+        self.assertEqual([next(src) for _ in range(5)], ["one", "two", "one", "two", "one"])
+
+
+class PainterTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = os.path.join(self.tmp.name, "art")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.repo, capture_output=True, text=True,
+                              check=True).stdout
+
+    def paint(self, grid, where="2019", unit=1):
+        pages = parse_where(where, TODAY)
+        plan = Plan(place(pages, split_for_pages(grid, pages)), unit=unit)
+        n = painter.paint(self.repo, plan, ARTIST, content.lorem())
+        return plan, n
+
+    def test_commit_dates_and_authors(self):
+        plan, n = self.paint(art.hearts(), unit=1)
+        log = self.git("log", "--format=%an|%ae|%cn|%ce|%ad", "--date=format:%Y-%m-%d %z")
+        lines = log.strip().splitlines()
+        self.assertEqual(len(lines), n)
+        per_day = {}
+        for line in lines:
+            an, ae, cn, ce, ad = line.split("|")
+            self.assertEqual((an, ae, cn, ce), (ARTIST.name, ARTIST.email,
+                                               ARTIST.name, ARTIST.email))
+            day, zone = ad.split()
+            self.assertEqual(zone, "+0000")
+            per_day[day] = per_day.get(day, 0) + 1
+        expected = {d.isoformat(): c for d, c in plan.counts.items()}
+        self.assertEqual(per_day, expected)
+
+    def test_working_tree_and_readme(self):
+        self.paint(art.calibration(), unit=1)
+        self.assertTrue(os.path.exists(os.path.join(self.repo, "README.md")))
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        files = self.git("ls-files").split()
+        self.assertTrue(any(f.startswith("canvas/2019/") for f in files))
+
+    def test_second_paint_layers_on_top(self):
+        _, n1 = self.paint(fonts.render("HI"), where="2019")
+        _, n2 = self.paint(fonts.render("HI"), where="2018")
+        count = int(self.git("rev-list", "--count", "HEAD").strip())
+        self.assertEqual(count, n1 + n2)
+        self.assertEqual(len(painter.load_plans(self.repo)), 2)
+
+    def test_same_days_twice_get_separate_files(self):
+        self.paint(fonts.render("I"), where="2019")
+        self.paint(fonts.render("I"), where="2019")
+        files = self.git("ls-files").split()
+        self.assertTrue(any(f.endswith(".2.txt") for f in files))
+
+    def test_refuses_dirty_repo(self):
+        self.paint(fonts.render("I"))
+        with open(os.path.join(self.repo, "README.md"), "a") as f:
+            f.write("edit")
+        with self.assertRaises(painter.PaintError):
+            self.paint(fonts.render("I"))
+
+    def test_refuses_non_empty_folder(self):
+        os.makedirs(self.repo)
+        open(os.path.join(self.repo, "keep.txt"), "w").close()
+        with self.assertRaises(painter.PaintError):
+            self.paint(fonts.render("I"))
+
+    def test_empty_clone_gets_our_branch(self):
+        os.makedirs(self.repo)
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
+        subprocess.run(["git", "symbolic-ref", "HEAD", "refs/heads/master"], cwd=self.repo,
+                       check=True)
+        self.paint(fonts.render("I"))
+        self.assertEqual(self.git("symbolic-ref", "HEAD").strip(), "refs/heads/main")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+
+class GitHubTests(unittest.TestCase):
+    def test_remote_parsing(self):
+        for url in ("https://github.com/ada/art.git", "git@github.com:ada/art.git",
+                    "https://github.com/ada/art", "ssh://git@github.com/ada/art.git"):
+            self.assertEqual(github.owner_from_remote(url), "ada", url)
+            self.assertEqual(github.repo_from_remote(url), "ada/art", url)
+        self.assertIsNone(github.owner_from_remote("https://gitlab.com/ada/art"))
+
+    def test_calendar_parsing(self):
+        fake = {"data": {"user": {"contributionsCollection": {"contributionCalendar": {
+            "weeks": [{"contributionDays": [
+                {"date": "2019-01-06", "contributionCount": 0, "contributionLevel": "NONE"},
+                {"date": "2019-01-07", "contributionCount": 8,
+                 "contributionLevel": "FOURTH_QUARTILE"},
+            ]}]}}}}}
+        with mock.patch.object(github, "_request", return_value=fake):
+            cal = github.calendar("ada", dt.date(2019, 1, 1), dt.date(2019, 12, 31), "t")
+        self.assertEqual(cal[dt.date(2019, 1, 7)], (8, 4))
+
+
+class CliTests(unittest.TestCase):
+    def test_preview_default(self):
+        code, out, _ = run_cli("preview", "--ascii", "--today", TODAY.isoformat())
+        self.assertEqual(code, 0)
+        self.assertIn("rolling", out)
+        self.assertIn("commits", out)
+
+    def test_preview_svg(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "x.svg")
+            code, _, _ = run_cli("preview", "--text", "HI", "--where", "2019", "--svg", path,
+                                 "--today", TODAY.isoformat())
+            self.assertEqual(code, 0)
+            text = open(path).read()
+            self.assertTrue(text.startswith("<svg"))
+            self.assertIn("#216e39", open(path).read().replace("#39d353", "#216e39"))
+
+    def test_gallery(self):
+        code, out, _ = run_cli("gallery", "--ascii")
+        self.assertEqual(code, 0)
+        for name in art.GALLERY:
+            self.assertIn(name, out)
+
+    def test_bad_input_is_a_clean_error(self):
+        code, _, err = run_cli("preview", "--text", "☃", "--today", TODAY.isoformat())
+        self.assertEqual(code, 1)
+        self.assertIn("tessera:", err)
+
+    def test_paint_refuses_assistant_identity(self):
+        with tempfile.TemporaryDirectory() as d:
+            code, _, err = run_cli("paint", os.path.join(d, "art"), "--yes", "--name", "Claude",
+                                   "--email", "noreply@anthropic.com", "--no-email-check",
+                                   "--today", TODAY.isoformat())
+            self.assertEqual(code, 1)
+            self.assertIn("refusing", err)
+            self.assertFalse(os.path.exists(os.path.join(d, "art")))
+
+    def test_paint_dry_run_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = os.path.join(d, "art")
+            code, out, _ = run_cli("paint", repo, "--dry-run", "--ascii", "--name", ARTIST.name,
+                                   "--email", ARTIST.email, "--no-email-check",
+                                   "--today", TODAY.isoformat())
+            self.assertEqual(code, 0)
+            self.assertIn("dry run", out)
+            self.assertFalse(os.path.exists(repo))
+
+    def test_paint_and_verify(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = os.path.join(d, "art")
+            code, out, err = run_cli("paint", repo, "--yes", "--ascii", "--where", "2019",
+                                     "--art", "hearts", "--unit", "1",
+                                     "--name", ARTIST.name, "--email", ARTIST.email,
+                                     "--no-email-check", "--today", TODAY.isoformat())
+            self.assertEqual(code, 0, err)
+            plan = painter.load_plans(repo)[0]
+
+            def fake_calendar(login, start, end, token):
+                self.assertEqual(login, "ada")
+                days = {}
+                d0 = start
+                while d0 <= end:
+                    lv = plan.levels.get(d0, 0)
+                    days[d0] = (plan.count_for(lv) if lv else 0, lv)
+                    d0 += dt.timedelta(days=1)
+                return days
+
+            with mock.patch.object(github, "calendar", side_effect=fake_calendar), \
+                    mock.patch.object(github, "get_token", return_value="t"):
+                code, out, err = run_cli("verify", repo, "--user", "ada", "--ascii",
+                                         "--today", TODAY.isoformat())
+            self.assertEqual(code, 0, out + err)
+            self.assertIn(f"{len(plan.levels)}/{len(plan.levels)} squares match", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
