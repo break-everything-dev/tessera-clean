@@ -100,6 +100,31 @@ def place(pages: Sequence[Page], grids: Sequence[Grid], align: Optional[str] = N
     return placements
 
 
+def negative(placements: Sequence[Placement], fill: int = 4) -> Dict[dt.date, int]:
+    """Invert a drawing: every paintable day of each page gets the ``fill``
+    shade, and the drawing is cut out of it. A square drawn at shade ``v``
+    ends up at ``fill - v``, so full-strength letters become empty squares
+    and paler letters leave a faint green ghost.
+    """
+    if not 1 <= fill <= 4:
+        raise ValueError("--fill must be 1-4")
+    drawn: Dict[dt.date, int] = {}
+    for pl in placements:
+        for d, v in pl.cells():
+            drawn[d] = max(drawn.get(d, 0), v)
+    levels: Dict[dt.date, int] = {}
+    for pl in placements:
+        page = pl.page
+        for col in range(page.ncols):
+            for row in range(7):
+                d = page.date_of(col, row)
+                if page.is_paintable(d):
+                    v = max(0, fill - drawn.get(d, 0))
+                    if v:
+                        levels[d] = v
+    return levels
+
+
 @dataclass
 class Plan:
     placements: List[Placement]

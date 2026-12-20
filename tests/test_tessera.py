@@ -432,6 +432,41 @@ class GitHubTests(unittest.TestCase):
         self.assertEqual(cal[dt.date(2019, 1, 7)], (8, 4))
 
 
+class InvertTests(unittest.TestCase):
+    def setUp(self):
+        self.pages = parse_where("2026", TODAY)
+        self.placements = place(self.pages, [fonts.render("HI")])
+
+    def test_fills_every_paintable_day_and_cuts_the_text_out(self):
+        from tessera.plan import negative
+        levels = negative(self.placements, fill=4)
+        page = self.pages[0]
+        letters = {d for d, _ in self.placements[0].cells()}
+        day = dt.date(2026, 1, 1)
+        while day.year == 2026:
+            if day >= TODAY:
+                self.assertNotIn(day, levels, "never paints today or later")
+            elif day in letters:
+                self.assertNotIn(day, levels, "letters are cut out")
+            else:
+                self.assertEqual(levels.get(day), 4, day)
+            day += dt.timedelta(days=1)
+        self.assertTrue(page.is_paintable(dt.date(2026, 1, 1)))
+
+    def test_paler_letters_leave_a_ghost(self):
+        from tessera.plan import negative
+        placements = place(self.pages, [fonts.render("HI", shade="3")])
+        levels = negative(placements, fill=4)
+        letter_days = [d for d, _ in placements[0].cells()]
+        self.assertTrue(all(levels[d] == 1 for d in letter_days))
+
+    def test_cli_invert(self):
+        code, out, err = run_cli("preview", "--text", "HI", "--where", "2025", "--invert",
+                                 "--fill", "3", "--ascii", "--today", TODAY.isoformat())
+        self.assertEqual(code, 0, err)
+        self.assertIn("shade 3", out)
+
+
 class RegressionTests(unittest.TestCase):
     """Bugs found in review; each must stay fixed."""
 

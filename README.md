@@ -72,7 +72,9 @@ Use `--shade 1`-`4` for a single green, or `cycle` / `pulse` to vary the green l
   <img alt="GIT LIES in block letters on the 2019 graph" src="docs/text-light.svg">
 </picture>
 
-**Pictures.** `--image file.png`. Darker pixels become darker greens and transparent pixels stay empty; `--invert` flips that. A PNG that is exactly **7 pixels tall** is used pixel for pixel, so you can draw a 51x7 image in any paint program and get exactly that. Taller images are shrunk (`--width N` sets the width). PNGs are decoded without any libraries. Other formats work if Pillow is installed.
+**Pictures.** `--image file.png`. Darker pixels become darker greens and transparent pixels stay empty. A PNG that is exactly **7 pixels tall** is used pixel for pixel, so you can draw a 51x7 image in any paint program and get exactly that. Taller images are shrunk (`--width N` sets the width). PNGs are decoded without any libraries. Other formats work if Pillow is installed.
+
+**Inverted.** Add `--invert` to anything (text, art or a picture) and the whole year fills with green while the drawing is cut out of it as empty squares. `--fill 1`-`4` picks the background shade. Letters drawn with a paler `--shade` leave a faint green ghost instead of a hole.
 
 **Text art.** A `.txt` file with up to 7 lines, using `0`-`4` for shades (or `.` `:` `+` `*` `#`). See [`examples/rocket.txt`](examples/rocket.txt).
 

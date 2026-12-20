@@ -14,8 +14,8 @@ from . import __version__, art, content, fonts, github, image, painter
 from .calendar import ROLLING, Page, parse_where
 from .grid import Grid
 from .identity import IdentityError, resolve, validate
-from .plan import (DEFAULT_LADDER, DEFAULT_UNIT, Plan, parse_ladder, place, split_for_pages,
-                   unit_for_baseline)
+from .plan import (DEFAULT_LADDER, DEFAULT_UNIT, Plan, negative, parse_ladder, place,
+                   split_for_pages, unit_for_baseline)
 from .render import PALETTES, _rgb, svg, terminal
 
 EXAMPLES = """\
@@ -23,6 +23,7 @@ examples:
   tessera preview                              the snail, on your last year
   tessera preview --text "HELLO" --where 2019  block letters on the 2019 graph
   tessera preview --image me.png --svg out.svg render a picture to an SVG file
+  tessera preview --text HI --where 2020 --invert  green year, letters cut out
   tessera paint ~/art --yes --push             draw it for real and push
   tessera verify ~/art                         compare with what GitHub drew
   tessera wipe ~/art                           how to make it all go away
@@ -93,7 +94,10 @@ def add_source(sp: argparse.ArgumentParser) -> None:
                    help="empty columns between letters")
     g.add_argument("--width", type=_int_between(1, 3000, "--width"), metavar="N",
                    help="resize the image to N columns")
-    g.add_argument("--invert", action="store_true", help="light pixels become dark greens")
+    g.add_argument("--invert", action="store_true",
+                   help="fill the whole year with green and cut the drawing out of it")
+    g.add_argument("--fill", type=_int_between(1, 4, "--fill"), default=4, metavar="1-4",
+                   help="shade of the background when inverting (default 4, the darkest)")
     g.add_argument("--cutoff", type=float, default=0.12,
                    help="image pixels lighter than this (0-1) stay empty (default 0.12)")
 
@@ -117,7 +121,7 @@ def build_grids(args, pages: List[Page]) -> List[Grid]:
         return fonts.render_pages(args.text, [p.width for p in pages], font=args.font,
                                   shade=args.shade, spacing=args.spacing)
     if args.image is not None:
-        grid = image.load(args.image, width=args.width, invert=args.invert, cutoff=args.cutoff)
+        grid = image.load(args.image, width=args.width, cutoff=args.cutoff)
     else:
         grid = art.get(args.art if args.art is not None else art.DEFAULT_ART)
     return split_for_pages(grid, pages)
@@ -127,6 +131,11 @@ def build_placements(args):
     pages = parse_where(args.where, _today(args))
     grids = build_grids(args, pages)
     return place(pages, grids, align=args.align, offset=args.offset)
+
+
+def make_plan(args, placements, unit: int) -> Plan:
+    levels = negative(placements, args.fill) if args.invert else None
+    return Plan(placements, unit=unit, ladder=args.ladder, levels=levels or {})
 
 
 def show_pages(placements, plan_levels: Dict[dt.date, int], args, theme="dark") -> None:
@@ -151,7 +160,7 @@ def rolling_note(placements) -> Optional[str]:
 # --------------------------------------------------------------------------
 def cmd_preview(args) -> int:
     placements = build_placements(args)
-    plan = Plan(placements, unit=args.unit, ladder=args.ladder)
+    plan = make_plan(args, placements, args.unit)
     if plan.count_for(4) > MAX_PER_DAY:
         raise CliError(f"that's {plan.count_for(4)} commits on the darkest days; keep it under "
                        f"{MAX_PER_DAY}")
@@ -209,7 +218,7 @@ def cmd_paint(args) -> int:
     if unit is None:
         unit = DEFAULT_UNIT
 
-    plan = Plan(placements, unit=unit, ladder=args.ladder)
+    plan = make_plan(args, placements, unit)
     if not plan.levels:
         raise CliError("the picture is empty; nothing to paint")
     if plan.count_for(4) > MAX_PER_DAY:
