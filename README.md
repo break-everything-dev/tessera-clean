@@ -21,7 +21,7 @@ It's a toy, and also a small lesson: a contribution graph (or a commit history) 
 
 ## Install
 
-You need Python 3.10 or newer and git. Tessera has no other dependencies.
+You need Python 3.10 or newer and git. Tessera has no other dependencies. Install it from this repo:
 
 ```sh
 pipx install git+https://github.com/break-everything-dev/tessera
@@ -29,6 +29,8 @@ pipx install git+https://github.com/break-everything-dev/tessera
 ```
 
 Or run it straight from a clone: `PYTHONPATH=src python -m tessera --help`.
+
+Tessera is not on PyPI. `pip install tessera` gets you a different project that has nothing to do with this one.
 
 ## Quick start
 
@@ -59,7 +61,7 @@ Everything in the art repo becomes public when you push it to a public repo:
 - one small file per painted day, `canvas/YYYY/MM-DD.txt`, holding that day's last line;
 - a `README.md` that says the repo is a drawing, links to this project, and says what the text is. With `--content FILE` that includes the **name of the file**.
 
-The paths on your computer and your GitHub token are never written into it. If you painted with the wrong name or email, deleting the repo is the way to take it back.
+The paths on your computer and your GitHub token are never written into it. If you painted with the wrong name or email, delete the repo and paint again; whoever copied it in the meantime still has the old one.
 
 ## What you can draw
 
@@ -132,7 +134,7 @@ After pushing, `tessera verify` shows the graph as GitHub drew it, counts the sq
 
 ## Making it go away
 
-**Delete the repo on GitHub.** That removes every square it drew and touches nothing else. `tessera wipe art` prints the link, and `tessera wipe art --delete-remote` does it with the GitHub CLI (which asks you to confirm).
+**Delete the repo on GitHub.** That removes every square it drew and touches nothing else. `tessera wipe art` prints the link, and `tessera wipe art --delete-remote` does it with the GitHub CLI (which asks you to confirm). The local folder stays; delete it yourself when you no longer need it.
 
 **Undo one paint.** If the repo already has commits, Tessera prints the exact command that undoes the paint before it asks to go ahead. It looks like this:
 
@@ -143,6 +145,27 @@ git -C art reset --hard 1a2b3c4...
 That also gets you out if a drawing ever ends up in the wrong repo. The place to go back to is saved too, as `before` in the last entry of `.git/tessera/plans.json`. If you had already pushed, follow it with `git -C art push --force-with-lease origin main`; anyone else who uses that repo has to fetch the change.
 
 Force-pushing a different history into the same repo is *not* enough: GitHub can keep counting the old commits. To redraw, delete the repo, create a new empty one, and paint again.
+
+## Uninstall
+
+The command is `tessera`, but the installed package is called **`tessera-graph`**, so that is the name to remove:
+
+```sh
+pipx uninstall tessera-graph
+# or, if you installed it with pip:
+pip uninstall tessera-graph
+```
+
+That removes the program. Tessera has no settings file, cache or background service, but it can't know which drawings you want to keep, so these stay until you remove them:
+
+| what stays | where it came from | how to remove it |
+|---|---|---|
+| the art repo on GitHub, and the squares it drew | `paint --push`, or your own `git push` | `tessera wipe art --delete-remote` before you uninstall, or the repo's Settings page, Danger zone |
+| the local art folder: a git repo with the drawing, your name and email in every commit, a record of each paint in `.git/tessera/plans.json`, and the link to GitHub that `git push -u` saves | `paint` | delete the folder: `rm -rf art` |
+| SVG files | `preview --svg FILE` | delete the files |
+| the `delete_repo` permission on your GitHub CLI login | only if you ran `gh auth refresh -s delete_repo` because `wipe` suggested it | `gh auth refresh -r delete_repo` |
+
+Nothing else on your computer or your GitHub account is changed, apart from the download cache that pip and pipx keep for everything they install.
 
 ## The rules GitHub plays by
 

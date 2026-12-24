@@ -703,8 +703,10 @@ class ArtRepoTests(unittest.TestCase):
         code, out, _ = run_cli("wipe", self.repo)
         self.assertEqual(code, 0)
         self.assertIn("https://github.com/ada/art/settings", out)
-        code, _, err, call = self.wipe_remote([self.git("rev-parse", "HEAD")])
+        code, out, err, call = self.wipe_remote([self.git("rev-parse", "HEAD")])
         self.assertEqual(code, 0, err)
+        self.assertIn(f"the local copy is still in {self.repo}", out)
+        self.assertIn("gh auth refresh -r delete_repo", out)
         call.assert_called_once_with(["gh", "repo", "delete", "ada/art"])
 
     def test_wipe_stops_if_github_holds_something_else(self):
@@ -1163,6 +1165,18 @@ class PublicDetailsTests(unittest.TestCase):
             with self.assertRaises(painter.PaintError) as ctx:
                 painter.push("art")
         self.assertIn("users.noreply.github.com", str(ctx.exception))
+
+
+class ReadmeTests(unittest.TestCase):
+    def test_uninstall_uses_the_real_package_name(self):
+        import re
+        root = OptionTests.ROOT
+        with open(os.path.join(root, "pyproject.toml"), encoding="utf-8") as f:
+            name = re.search(r'^name = "(.+)"$', f.read(), re.M).group(1)
+        with open(os.path.join(root, "README.md"), encoding="utf-8") as f:
+            readme = f.read()
+        self.assertIn(f"pipx uninstall {name}\n", readme)
+        self.assertIn(f"pip uninstall {name}\n", readme)
 
 
 class CliTests(unittest.TestCase):

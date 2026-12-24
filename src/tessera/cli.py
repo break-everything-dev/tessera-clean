@@ -561,8 +561,13 @@ def cmd_wipe(args) -> int:
                        f"art repo, run `{shown('git', '-C', repo, 'fetch', '--tags', 'origin')}` "
                        "and try again.")
     print(f"handing over to `gh repo delete {slug}`; it will ask you to confirm. If it says "
-          "you need the delete_repo scope, run `gh auth refresh -s delete_repo` first.")
-    return subprocess.call(["gh", "repo", "delete", slug])
+          "you need the delete_repo scope, run `gh auth refresh -s delete_repo` first. That "
+          "permission then stays on your GitHub CLI login; when you're done, "
+          "`gh auth refresh -r delete_repo` takes it away again.", flush=True)
+    code = subprocess.call(["gh", "repo", "delete", slug])
+    if code == 0:
+        print(f"the local copy is still in {repo}; delete that folder when you no longer need it")
+    return code
 
 
 # --------------------------------------------------------------------------
