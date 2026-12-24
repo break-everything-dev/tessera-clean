@@ -2,9 +2,10 @@
 
 The default is lorem ipsum: scrambled Latin descended from Cicero's
 "De finibus bonorum et malorum" (45 BC), long in the public domain. You can
-also pass any text file with --content, for example a public-domain book from
-Project Gutenberg, and each commit will carry the next line of it, so
-`git log --reverse` reads the book from the start.
+also pass any text file with --content, for example a public-domain book, and
+each commit will carry the next line of it, so `git log --reverse` reads the
+book from the start. Every line of the file is used, including any header or
+licence text that came with it.
 """
 
 from __future__ import annotations

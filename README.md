@@ -180,7 +180,9 @@ Each time it uses a token, Tessera prints a line saying what it is asking and wh
 
 ## Under the hood
 
-Commits are streamed into `git fast-import`, so a year of art (a thousand-odd commits) takes under a second and memory stays flat even for huge counts. Each day gets a small file, `canvas/YYYY/MM-DD.txt`, and every commit that day rewrites it with its own line of lorem ipsum, so `git log -p` shows them all. Use `--content book.txt` to fill the commits with any text file instead, such as a public-domain book from Project Gutenberg; `git log --reverse` then reads it line by line.
+Commits are streamed into `git fast-import`, so a year of art (a thousand-odd commits) takes under a second and memory stays flat even for huge counts. Each day gets a small file, `canvas/YYYY/MM-DD.txt`, and every commit that day rewrites it with its own line of lorem ipsum, so `git log -p` shows them all. Use `--content book.txt` to fill the commits with any text file instead, such as a public-domain book; `git log --reverse` then reads it line by line.
+
+Those lines become public along with the repo, so only use a text you are allowed to publish. Every line of the file is used. If a download comes with a header, footer or licence, check what its terms ask of you, and take out what doesn't belong to the text itself if they say you should.
 
 ## Not part of GitHub
 
