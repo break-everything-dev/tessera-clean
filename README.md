@@ -41,7 +41,7 @@ When you like what you see:
    git clone https://github.com/YOU/art.git
    tessera paint art --email you@example.com
    ```
-   Tessera shows the plan, the author and the commit count, and asks before writing anything.
+   Tessera shows the plan, the author and the commit count, and asks before writing anything. If it finds a GitHub token, it first checks that the email is on your account ([what contacts GitHub](#what-contacts-github-and-when)).
 3. **Push it**: `git -C art push -u origin main` (or add `--push` to the paint command).
 4. **Wait.** GitHub can take up to a day to redraw the graph.
 5. **Check it**: `tessera verify art` compares what you painted with what GitHub actually shows.
@@ -134,10 +134,25 @@ From GitHub's documentation, a commit only counts if:
 
 New commits can take up to 24 hours to appear.
 
+## What contacts GitHub, and when
+
+Tessera works offline. These are the only commands that go online:
+
+| command | what it asks or sends | when |
+|---|---|---|
+| `preview`, `gallery`, `paint --dry-run` | nothing | |
+| `paint` | asks for the list of emails on your account, to warn you if the commits wouldn't count | just before "paint it?", and only if it finds a token. Never for a `users.noreply.github.com` address. `--no-email-check` turns it off |
+| `paint --auto-unit` | reads your contribution calendar | before showing the plan, also with `--dry-run` |
+| `paint --push` | runs `git push` | after painting |
+| `verify` | reads your contribution calendar | always |
+| `wipe --delete-remote` | runs `git ls-remote`, then `gh repo delete` | plain `wipe` stays offline |
+
+Each time it uses a token, Tessera prints a line saying what it is asking and where the token came from: `GITHUB_TOKEN`, `GH_TOKEN`, or the GitHub CLI's login (`gh auth token`), in that order. It never prints or stores the token. There is no telemetry.
+
 ## Guard rails
 
 - Tessera paints only as **you**. It refuses AI-assistant and bot identities (Claude, GitHub Actions, Dependabot, …) and addresses GitHub can't link to anyone (`@localhost`, `.local`, `example.com`), so an agent's sandbox can't quietly sign your art as itself.
-- It needs no credentials. Pushing uses whatever login git already has. A token (`GITHUB_TOKEN`, `GH_TOKEN` or `gh auth login`) is only used to read your calendar for `verify` and `--auto-unit`, and to check that your email is on your account.
+- It needs no credentials to paint. Pushing uses whatever login git already has. If you do have a GitHub token around, the table above says when it is used.
 - It paints only into an empty repo or one it painted before. If the repo has even one commit Tessera didn't make, on any branch, it stops (`--allow-existing` overrides that). It also refuses a folder with uncommitted changes, and asks before painting (`--yes` skips the question, `--dry-run` shows the plan and stops).
 - `tessera wipe` checks the same thing before it offers to delete anything, and `--delete-remote` also checks that the repo on GitHub holds nothing your folder doesn't. If Tessera can't read a repo's history for any reason, it stops.
 - The art repo gets a README saying plainly that it's a drawing.

@@ -929,6 +929,85 @@ class IdentityRegressionTests(unittest.TestCase):
             image.decode_png(image.PNG_SIGNATURE + b"\x00\x00\x00\x0dIHDR\x00\x01")
 
 
+class NetworkTests(unittest.TestCase):
+    """paint contacts GitHub only when it has to, and says so when it does."""
+
+    def paint(self, *extra, email=ARTIST.email, emails=None, env=None):
+        self.requests = []
+
+        def request(url, token, body=None, timeout=30):
+            self.requests.append(url)
+            if isinstance(emails, Exception):
+                raise emails
+            return [{"email": e, "verified": True} for e in emails or []]
+
+        env = {"GITHUB_TOKEN": "secret-token"} if env is None else env
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(os.environ, env), \
+                mock.patch.object(github, "_request", side_effect=request):
+            return run_cli("paint", os.path.join(d, "art"), "--ascii", "--text", "I",
+                           "--where", "2019", "--unit", "1", "--name", ARTIST.name,
+                           "--email", email, "--today", TODAY.isoformat(), *extra)
+
+    def test_dry_run_stays_offline(self):
+        with mock.patch.object(github, "find_token", side_effect=AssertionError("looked")):
+            code, out, err = self.paint("--dry-run")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.requests, [])
+        self.assertNotIn("asking GitHub", out)
+
+    def test_the_check_is_announced_without_the_token(self):
+        code, out, err = self.paint("--yes", emails=[ARTIST.email])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.requests, ["https://api.github.com/user/emails"])
+        self.assertIn("asking GitHub", out)
+        self.assertIn("GITHUB_TOKEN", out)
+        self.assertIn("--no-email-check", out)
+        self.assertNotIn("secret-token", out + err)
+        self.assertLess(out.index("squares from"), out.index("asking GitHub"), "plan first")
+
+    def test_an_unknown_email_is_a_warning(self):
+        code, _, err = self.paint("--yes", emails=["someone@tessera-tests.invalid"])
+        self.assertEqual(code, 0)
+        self.assertIn("isn't a verified email", err)
+
+    def test_a_failed_check_says_so_and_carries_on(self):
+        code, out, _ = self.paint("--yes", emails=github.GitHubError("down"))
+        self.assertEqual(code, 0)
+        self.assertIn("couldn't find out", out)
+
+    def test_ways_to_skip_the_check(self):
+        for extra, email in ((["--no-email-check"], ARTIST.email),
+                             ([], "1234+ada@users.noreply.github.com")):
+            code, out, err = self.paint("--yes", *extra, email=email)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(self.requests, [])
+            self.assertNotIn("asking GitHub", out)
+
+    def test_a_broken_token_is_never_shown(self):
+        env = {"GITHUB_TOKEN": "secret-token\nmore"}
+        code, out, err = self.paint("--yes", env=env)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.requests, [])
+        self.assertIn("skipping the email check", out)
+        self.assertNotIn("secret-token", out + err)
+        code, out, err = self.paint("--yes", "--auto-unit", "--user", "ada", env=env)
+        self.assertEqual(code, 1)
+        self.assertNotIn("secret-token", out + err)
+
+    def test_token_sources(self):
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "a", "GH_TOKEN": "b"}):
+            self.assertEqual(github.find_token(), ("a", "GITHUB_TOKEN"))
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": " ", "GH_TOKEN": "b"}):
+            self.assertEqual(github.find_token(), ("b", "GH_TOKEN"))
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "", "GH_TOKEN": ""}):
+            done = subprocess.CompletedProcess([], 0, "c\n", "")
+            with mock.patch("subprocess.run", return_value=done):
+                self.assertEqual(github.find_token(), ("c", "the GitHub CLI"))
+            with mock.patch("subprocess.run", side_effect=FileNotFoundError):
+                self.assertIsNone(github.find_token())
+
+
 class CliTests(unittest.TestCase):
     def test_preview_default(self):
         code, out, _ = run_cli("preview", "--ascii", "--today", TODAY.isoformat())
@@ -998,7 +1077,7 @@ class CliTests(unittest.TestCase):
                 return days
 
             with mock.patch.object(github, "calendar", side_effect=fake_calendar), \
-                    mock.patch.object(github, "get_token", return_value="t"):
+                    mock.patch.object(github, "find_token", return_value=("t", "GH_TOKEN")):
                 code, out, err = run_cli("verify", repo, "--user", "ada", "--ascii",
                                          "--today", TODAY.isoformat())
             self.assertEqual(code, 0, out + err)

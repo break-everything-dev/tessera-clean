@@ -189,6 +189,36 @@ def _busiest_real_day(login: str, pages: List[Page], token: str) -> int:
     return busiest
 
 
+def _check_email(args, who, found) -> None:
+    """Ask GitHub if the author email is on the account, and say so on screen.
+
+    Optional: without a token, or with --no-email-check, it doesn't happen.
+    A users.noreply.github.com address needs no check.
+    """
+    if args.no_email_check or who.email.lower().endswith("@users.noreply.github.com"):
+        return
+    try:
+        found = found or github.find_token()
+    except github.GitHubError as e:
+        print(f"skipping the email check: {e}")
+        return
+    if not found:
+        return
+    token, source = found
+    print(f"asking GitHub if {who.email} is on your account (with the token from {source}; "
+          "--no-email-check skips this)", flush=True)
+    emails = github.account_emails(token)
+    if emails is None:
+        print("couldn't find out: GitHub didn't answer, or that token may not list emails. "
+              "Carrying on without the check.")
+    elif who.email.lower() in emails:
+        print("it is, so these commits will count")
+    else:
+        print(f"warning: {who.email} isn't a verified email on the GitHub account behind "
+              "your token, so these commits may not count. Check "
+              "https://github.com/settings/emails", file=sys.stderr)
+
+
 def _branch_state(repo: str, branch: str) -> str:
     n = painter.commit_count(repo, branch)
     if not n:
@@ -211,15 +241,17 @@ def cmd_paint(args) -> int:
     login = args.user or github.owner_from_remote(remote)
 
     unit = args.unit
-    token = None
+    found = None
     if args.auto_unit:
-        token = github.get_token()
-        if not token:
+        found = github.find_token()
+        if not found:
             raise CliError("--auto-unit needs a GitHub token: set GITHUB_TOKEN or log in "
                            "with `gh auth login`")
         if not login:
             raise CliError("--auto-unit needs to know your GitHub username: pass --user")
-        busiest = _busiest_real_day(login, pages, token)
+        print(f"asking GitHub for {login}'s contributions (with the token from {found[1]})",
+              flush=True)
+        busiest = _busiest_real_day(login, pages, found[0])
         unit = max(unit or 1, unit_for_baseline(busiest, args.ladder))
         print(f"your busiest real day in that range had {busiest} contributions -> unit {unit}")
     elif args.baseline is not None:
@@ -233,16 +265,6 @@ def cmd_paint(args) -> int:
     if plan.count_for(4) > MAX_PER_DAY:
         raise CliError(f"that's {plan.count_for(4)} commits on the darkest days; keep it under "
                        f"{MAX_PER_DAY} with a smaller --unit or --ladder")
-
-    # Is that email actually on the account? Only checkable with a token.
-    token = token or (None if args.no_email_check else github.get_token())
-    if token and not args.no_email_check:
-        emails = github.account_emails(token)
-        if (emails is not None and who.email.lower() not in emails
-                and not who.email.lower().endswith("@users.noreply.github.com")):
-            print(f"warning: {who.email} isn't a verified email on the GitHub account behind "
-                  "your token, so these commits may not count. Check "
-                  "https://github.com/settings/emails\n", file=sys.stderr)
 
     show_pages(placements, plan.levels, args)
     print(plan.summary())
@@ -259,6 +281,7 @@ def cmd_paint(args) -> int:
     if args.dry_run:
         print("dry run: nothing written")
         return 0
+    _check_email(args, who, found)
     if not args.yes:
         if not sys.stdin.isatty():
             raise CliError("not a terminal, so I can't ask; re-run with --yes to go ahead")
@@ -304,9 +327,12 @@ def cmd_verify(args) -> int:
     login = args.user or github.owner_from_remote(painter.remote_url(repo))
     if not login:
         raise CliError("couldn't tell your GitHub username from the remote; pass --user")
-    token = github.get_token()
-    if not token:
+    found = github.find_token()
+    if not found:
         raise CliError("verify needs a GitHub token: set GITHUB_TOKEN or `gh auth login`")
+    token, source = found
+    print(f"asking GitHub for {login}'s contributions (with the token from {source})\n",
+          flush=True)
     today = _today(args)
     years = [label for label in labels if label != ROLLING]
     pages: List[Page] = []
@@ -488,8 +514,11 @@ def build_parser() -> argparse.ArgumentParser:
                          "(normally refused, to protect real projects)")
     og.add_argument("--push", action="store_true", help="git push when done")
     og.add_argument("--yes", "-y", action="store_true", help="don't ask before painting")
-    og.add_argument("--dry-run", action="store_true", help="show the plan, write nothing")
-    og.add_argument("--no-email-check", action="store_true", help=argparse.SUPPRESS)
+    og.add_argument("--dry-run", action="store_true", help="show the plan, then stop: writes nothing, and stays "
+                                                             "offline unless --auto-unit is given")
+    og.add_argument("--no-email-check", action="store_true",
+                    help="don't ask GitHub whether the email is on your account (it only "
+                         "asks if it finds a token, and never with --dry-run)")
     og.add_argument("--ascii", action="store_true", help="plain characters, no colour")
     sp.set_defaults(func=cmd_paint)
 

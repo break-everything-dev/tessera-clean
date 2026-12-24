@@ -1,11 +1,12 @@
 """Talking to GitHub (optional): reading your contribution calendar back.
 
 Painting never needs GitHub; `git push` uses whatever login git already has.
-A token is only needed for `verify`, `--auto-unit` and the email check. It
-is read from $GITHUB_TOKEN or $GH_TOKEN, or borrowed from the GitHub CLI
-(`gh auth token`) if that is installed and logged in. No scopes are needed
-to read a public calendar; the email check needs `user:email` and is skipped
-quietly without it.
+A token is only used for `verify`, `--auto-unit` and the email check that
+`paint` makes just before it asks to go ahead. The caller says on screen what
+is being asked and where the token came from. The token is read from
+$GITHUB_TOKEN or $GH_TOKEN, or borrowed from the GitHub CLI (`gh auth token`)
+if that is installed and logged in; it is never stored or printed. No scopes
+are needed to read a public calendar; the email check needs `user:email`.
 """
 
 from __future__ import annotations
@@ -41,20 +42,29 @@ class GitHubError(RuntimeError):
     pass
 
 
-def get_token() -> Optional[str]:
+def _checked(token: str, source: str) -> str:
+    if not re.fullmatch(r"[!-~]+", token):  # would end up in an error message otherwise
+        raise GitHubError(f"the token from {source} has a space, a line break or another "
+                          "character in it that tokens don't have")
+    return token
+
+
+def find_token() -> Optional[Tuple[str, str]]:
+    """(token, where it came from), or None if there isn't one."""
     for var in ("GITHUB_TOKEN", "GH_TOKEN"):
-        if os.environ.get(var):
-            return os.environ[var].strip()
+        token = os.environ.get(var, "").strip()
+        if token:
+            return _checked(token, var), var
     try:
         out = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=10)
         if out.returncode == 0 and out.stdout.strip():
-            return out.stdout.strip()
+            return _checked(out.stdout.strip(), "the GitHub CLI"), "the GitHub CLI"
     except (OSError, subprocess.TimeoutExpired):
         pass
     return None
 
 
-def _request(url: str, token: str, body: Optional[dict] = None):
+def _request(url: str, token: str, body: Optional[dict] = None, timeout: float = 30):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method="POST" if data else "GET", headers={
         "Authorization": f"Bearer {token}",
@@ -62,7 +72,7 @@ def _request(url: str, token: str, body: Optional[dict] = None):
         "User-Agent": "tessera",
     })
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as e:
         raise GitHubError(f"GitHub said {e.code} {e.reason} for {url}") from None
@@ -105,7 +115,7 @@ def calendar(login: str, start: dt.date, end: dt.date, token: str
 def account_emails(token: str) -> Optional[List[str]]:
     """Verified emails on the token's account, or None if the token can't see them."""
     try:
-        emails = _request(f"{API}/user/emails", token)
+        emails = _request(f"{API}/user/emails", token, timeout=10)
         return [e["email"].lower() for e in emails if e.get("verified")]
     except (GitHubError, AttributeError, KeyError, TypeError):
         return None
