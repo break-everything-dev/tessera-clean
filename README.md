@@ -48,6 +48,8 @@ When you like what you see:
 
 ## What you can draw
 
+This section and the next two cover the main options. [docs/options.md](docs/options.md) explains every one, and so does `tessera COMMAND --help`.
+
 **Built-in art.** `--art NAME`. Every piece is either original to this project or a generic subject:
 
 | name | what it is |
@@ -91,7 +93,7 @@ Use `--shade 1`-`4` for a single green, or `cycle` / `pulse` to vary the green l
   <img alt="HISTORY IS MALLEABLE spread over the 2016 and 2017 graphs" src="docs/years-light.svg">
 </picture>
 
-Only weeks whose seven days are all visible and already over are used, so a drawing never loses a row at the edges and no commit is ever dated today or later. `--align left|center|right` and `--offset N` move it within the graph.
+Only weeks whose seven days are all visible and already over are used, so a drawing never loses a row at the edges and no commit is ever dated today or later. `--align left|center|right` moves it within the graph, or `--offset N` leaves exactly N free columns before it.
 
 ## Getting the shades right
 
@@ -105,7 +107,7 @@ Your real commits share the graph with the art. If one real day is busier than t
 
 - `--auto-unit` looks up your busiest real day on GitHub and picks a unit big enough that real activity shows as the palest shade.
 - `--baseline N` does the same if you already know your busiest day had N contributions.
-- `--unit N` and `--ladder 1,3,5,8` set the numbers by hand.
+- `--unit N` and `--ladder 1,3,5,8` set the numbers by hand. Together with either of the first two, `--unit` is the minimum.
 
 After pushing, `tessera verify` shows the graph as GitHub drew it, counts the squares that match, and prints the contribution counts GitHub is currently using for each shade.
 

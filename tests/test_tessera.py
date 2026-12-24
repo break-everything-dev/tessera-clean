@@ -1008,6 +1008,120 @@ class NetworkTests(unittest.TestCase):
                 self.assertIsNone(github.find_token())
 
 
+class OptionTests(unittest.TestCase):
+    """Every option explains itself, and none is silently ignored."""
+
+    ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    IDENT = ["--name", ARTIST.name, "--email", ARTIST.email, "--no-email-check"]
+
+    def commands(self):
+        parser = cli.build_parser()
+        return next(a for a in parser._actions if hasattr(a, "choices") and a.choices).choices
+
+    def test_every_option_has_help(self):
+        for name, sp in self.commands().items():
+            for a in sp._actions:
+                label = f"{name} {'/'.join(a.option_strings) or a.dest}"
+                self.assertTrue(a.help, f"{label} has no help text")
+                self.assertNotEqual(a.help, "==SUPPRESS==", f"{label} is hidden")
+
+    def test_the_option_list_is_complete(self):
+        import re
+        with open(os.path.join(self.ROOT, "docs", "options.md"), encoding="utf-8") as f:
+            listed = set(re.findall(r"(?<![\w-])--[a-z][a-z-]+", f.read()))
+        real = {s for sp in self.commands().values() for a in sp._actions
+                for s in a.option_strings if s.startswith("--")} | {"--version"}
+        self.assertEqual(listed, real)
+
+    def preview(self, *argv):
+        code, out, err = run_cli("preview", "--ascii", "--where", "2019",
+                                 "--today", TODAY.isoformat(), *argv)
+        self.assertEqual(code, 0, err)
+        return out, err
+
+    def test_options_without_effect_are_mentioned(self):
+        smile = os.path.join(self.ROOT, "examples", "smile.png")
+        rocket = os.path.join(self.ROOT, "examples", "rocket.txt")
+        for argv, word in ((["--font", "small"], "--font"),
+                           (["--image", smile, "--shade", "2"], "--shade"),
+                           (["--art", "hearts", "--spacing", "2"], "--spacing"),
+                           (["--text", "HI", "--width", "9"], "--width"),
+                           (["--text", "HI", "--cutoff", "0.5"], "--cutoff"),
+                           (["--image", rocket, "--width", "9"], ".txt art"),
+                           (["--fill", "2"], "--fill"),
+                           (["--text", "HI", "--align", "left", "--offset", "3"], "--align"),
+                           (["--theme", "light"], "--theme")):
+            _, err = self.preview(*argv)
+            self.assertTrue(err.startswith("note: "), argv)
+            self.assertIn(word, err)
+
+    def test_svg_and_theme_notes(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "x.svg")
+            _, err = self.preview("--svg", f, "--theme", "light", "--unit", "3")
+            self.assertIn("--ascii", err)
+            self.assertIn("--unit", err)
+            self.assertNotIn("--theme", err)
+            with open(f, encoding="utf-8") as fh:
+                self.assertIn("#216e39", fh.read(), "the light theme is used")
+        self.assertIn("--theme", run_cli("gallery", "--ascii", "--theme", "light")[2])
+
+    def test_options_with_effect_are_not(self):
+        smile = os.path.join(self.ROOT, "examples", "smile.png")
+        for argv in ([], ["--text", "HI", "--font", "small", "--shade", "2", "--spacing", "2"],
+                     ["--image", smile, "--width", "9", "--cutoff", "0.5"],
+                     ["--invert", "--fill", "2"], ["--text", "HI", "--offset", "3"]):
+            self.assertEqual(self.preview(*argv)[1], "", argv)
+
+    def plan(self, *argv):
+        with tempfile.TemporaryDirectory() as d:
+            return run_cli("paint", os.path.join(d, "art"), "--dry-run", "--ascii", "--text", "I",
+                           "--where", "2019", *self.IDENT, *argv)
+
+    def test_paint_mentions_them_too(self):
+        with tempfile.TemporaryDirectory() as d:
+            book = os.path.join(d, "book.txt")
+            with open(book, "w") as f:
+                f.write("a line\n")
+            code, _, err = self.plan("--content", book, "--seed", "3", "--user", "ada")
+        self.assertEqual(code, 0, err)
+        self.assertIn("--seed", err)
+        self.assertIn("--user", err)
+
+    def test_unit_is_the_minimum(self):
+        for argv, unit in ((["--unit", "3"], 3), (["--baseline", "9"], 5),
+                           (["--baseline", "9", "--unit", "3"], 5),
+                           (["--baseline", "9", "--unit", "7"], 7),
+                           (["--baseline", "1"], 1), ([], 2)):
+            code, out, err = self.plan(*argv)
+            self.assertEqual(code, 0, err)
+            self.assertIn(f"days x {8 * unit})", out, argv)
+
+    def test_baseline_and_auto_unit_exclude_each_other(self):
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()) as err:
+            cli.main(["paint", "art", "--baseline", "9", "--auto-unit"])
+        self.assertIn("not allowed with", err.getvalue())
+
+    def test_paint_refuses_a_future_today(self):
+        future = dt.datetime.now(dt.timezone.utc).date() + dt.timedelta(days=2)
+        code, _, err = self.plan("--today", future.isoformat())
+        self.assertEqual(code, 1)
+        self.assertIn("can't be in the future", err)
+
+    def test_bad_today_is_readable(self):
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()) as err:
+            cli.main(["preview", "--today", "soon"])
+        self.assertIn("2025-12-31", err.getvalue())
+
+    def test_themes_differ_on_every_command(self):
+        with mock.patch.object(cli, "_use_color", return_value=True):
+            for argv in (["preview", "--where", "2019"], ["gallery"]):
+                dark, light = (run_cli(*argv, "--theme", t)[1] for t in ("dark", "light"))
+                self.assertEqual(dark, run_cli(*argv)[1])
+                self.assertNotEqual(dark, light)
+            self.assertNotEqual(self.plan("--theme", "light"), self.plan("--theme", "dark"))
+
+
 class CliTests(unittest.TestCase):
     def test_preview_default(self):
         code, out, _ = run_cli("preview", "--ascii", "--today", TODAY.isoformat())

@@ -241,6 +241,10 @@ def to_grid(width: int, height: int, pixels: Sequence[RGBA], out_width: Optional
     return Grid(rows)
 
 
+def is_text_art(path: str) -> bool:
+    return Path(path).suffix.lower() in (".txt", ".art")
+
+
 def load(path: str, width: Optional[int] = None, invert: bool = False,
          cutoff: float = 0.12) -> Grid:
     """Load a PNG (or, with Pillow, any image) or a .txt art file."""
@@ -251,7 +255,7 @@ def load(path: str, width: Optional[int] = None, invert: bool = False,
     p = Path(path)
     if not p.is_file():
         raise ImageError(f"{path}: no such file")
-    if p.suffix.lower() in (".txt", ".art"):
+    if is_text_art(path):
         lines = [line.rstrip("\n") for line in p.read_text(encoding="utf-8").splitlines()]
         while lines and not lines[-1].strip():
             lines.pop()
@@ -268,7 +272,7 @@ def load(path: str, width: Optional[int] = None, invert: bool = False,
 
 
 def encode_png(width: int, height: int, pixels: Sequence[RGBA]) -> bytes:
-    """Write a simple RGBA PNG (used by tests and `preview --png`)."""
+    """Write a simple RGBA PNG (used by the tests)."""
     raw = bytearray()
     for y in range(height):
         raw.append(0)

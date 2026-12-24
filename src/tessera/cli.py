@@ -66,10 +66,23 @@ def _shade(text: str) -> str:
     return text
 
 
-def _today(args) -> dt.date:
-    if getattr(args, "today", None):
-        return dt.date.fromisoformat(args.today)
+def _date(text: str) -> dt.date:
+    try:
+        return dt.date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("use a date like 2025-12-31") from None
+
+
+def _utc_today() -> dt.date:
     return dt.datetime.now(dt.timezone.utc).date()
+
+
+def _today(args) -> dt.date:
+    return getattr(args, "today", None) or _utc_today()
+
+
+def _note(text: str) -> None:
+    print(f"note: {text}", file=sys.stderr)
 
 
 def _use_color(args) -> bool:
@@ -80,39 +93,100 @@ def _use_color(args) -> bool:
 # --------------------------------------------------------------------------
 # argument groups shared by preview and paint
 # --------------------------------------------------------------------------
+def add_look(sp: argparse.ArgumentParser) -> None:
+    sp.add_argument("--theme", choices=["dark", "light"],
+                    help="which of GitHub's colour sets to draw with; pick the one that suits "
+                         "your terminal (default dark)")
+    sp.add_argument("--ascii", action="store_true", help="plain characters, no colour")
+
+
+def settle_look(args) -> None:
+    if args.ascii and args.theme is not None:
+        _note("--ascii draws without colour; ignoring --theme")
+    args.theme = args.theme or "dark"
+
+
+# Options that only do something for one kind of drawing, and their defaults.
+SOURCE_OPTIONS = {
+    "font": ("--text", "big"),
+    "shade": ("--text", "4"),
+    "spacing": ("--text", 1),
+    "width": ("--image", None),
+    "cutoff": ("--image", 0.12),
+}
+
+
+def settle_options(args) -> None:
+    """Fill in defaults, and say so when an option given has no effect.
+
+    These options default to None in the parser, so that one the user typed
+    can be told from one they didn't.
+    """
+    source = "--text" if args.text is not None else \
+        "--image" if args.image is not None else "--art"
+    for name, (needs, default) in SOURCE_OPTIONS.items():
+        if getattr(args, name) is None:
+            setattr(args, name, default)
+        elif needs != source:
+            _note(f"--{name} only works with {needs}; ignoring it")
+        elif source == "--image" and image.is_text_art(args.image):
+            _note(f"--{name} doesn't apply to .txt art, which is drawn as is; ignoring it")
+    if args.fill is None:
+        args.fill = 4
+    elif not args.invert:
+        _note("--fill only works with --invert; ignoring it")
+    if args.offset is not None and args.align is not None:
+        _note("--offset sets the exact position; ignoring --align")
+
+
 def add_source(sp: argparse.ArgumentParser) -> None:
     g = sp.add_argument_group("what to draw (pick one; default: --art snail)")
     mx = g.add_mutually_exclusive_group()
     mx.add_argument("--art", metavar="NAME", help="built-in picture (see `tessera gallery`)")
-    mx.add_argument("--text", metavar="TEXT", help="write TEXT in block letters")
+    mx.add_argument("--text", metavar="TEXT",
+                    help="write TEXT in block letters (if it starts with a dash: --text=-TEXT)")
     mx.add_argument("--image", metavar="FILE",
                     help="a PNG (or .txt art; other formats with Pillow). 7px tall = exact pixels")
-    g.add_argument("--font", choices=list(fonts.FONTS), default="big",
-                   help="big = 5x7 (~8 letters a year), small = 3x5 (~13)")
-    g.add_argument("--shade", default="4", type=_shade, metavar="1-4|cycle|pulse",
-                   help="shade for text (default 4, the darkest)")
-    g.add_argument("--spacing", type=_int_between(0, 10, "--spacing"), default=1,
-                   help="empty columns between letters")
+    g.add_argument("--font", choices=list(fonts.FONTS), 
+                   help="with --text: big = 5x7 (~8 letters a year, the default), "
+                        "small = 3x5 (~13)")
+    g.add_argument("--shade", type=_shade, metavar="1-4|cycle|pulse",
+                   help="with --text: one shade for every letter (default 4, the darkest), or "
+                        "cycle / pulse to vary it letter by letter")
+    g.add_argument("--spacing", type=_int_between(0, 10, "--spacing"), metavar="N",
+                   help="with --text: empty columns between letters, 0-10 (default 1)")
     g.add_argument("--width", type=_int_between(1, 3000, "--width"), metavar="N",
-                   help="resize the image to N columns")
+                   help="with --image: resize the picture to N columns (default: keep its "
+                        "proportions)")
     g.add_argument("--invert", action="store_true",
                    help="fill the whole year with green and cut the drawing out of it")
-    g.add_argument("--fill", type=_int_between(1, 4, "--fill"), default=4, metavar="1-4",
-                   help="shade of the background when inverting (default 4, the darkest)")
-    g.add_argument("--cutoff", type=float, default=0.12,
-                   help="image pixels lighter than this (0-1) stay empty (default 0.12)")
+    g.add_argument("--fill", type=_int_between(1, 4, "--fill"), metavar="1-4",
+                   help="with --invert: shade of the background (default 4, the darkest)")
+    g.add_argument("--cutoff", type=float, metavar="0-0.99",
+                   help="with --image: how dark a pixel must be to get a square: 0 gives every "
+                        "pixel one, values near 1 only the blackest (default 0.12)")
 
 
 def add_where(sp: argparse.ArgumentParser) -> None:
     g = sp.add_argument_group("where on the graph")
     g.add_argument("--where", default=ROLLING, metavar="rolling|YEAR|Y1-Y2|Y1,Y2",
                    help="rolling = your profile's default last-year view (scrolls weekly); "
-                        "a year stays put forever; several years spread a long message")
+                        "a year stays put forever; several years spread a long message "
+                        "(recent and last-year are other names for rolling)")
     g.add_argument("--align", choices=["left", "center", "right"],
-                   help="default: right on rolling (lasts longest), center on years")
+                   help="where the drawing sits in the space it has (default: right on "
+                        "rolling, which lasts longest; center on years)")
     g.add_argument("--offset", type=_int_between(0, 60, "--offset"), metavar="N",
-                   help="exact columns from the left edge")
-    g.add_argument("--today", metavar="YYYY-MM-DD", help=argparse.SUPPRESS)
+                   help="leave N columns free on the left instead of using --align. Counted from "
+                        "the first full week, so N=0 may not be the very edge of the graph")
+    add_today(sp, g)
+
+
+def add_today(sp: argparse.ArgumentParser, group=None) -> None:
+    (group or sp).add_argument(
+        "--today", type=_date, metavar="YYYY-MM-DD",
+        help="work as if it were this date, for tests and for pictures that come out the same "
+             "every time (default: today in UTC)")
 
 
 def build_grids(args, pages: List[Page]) -> List[Grid]:
@@ -160,6 +234,15 @@ def rolling_note(placements) -> Optional[str]:
 # commands
 # --------------------------------------------------------------------------
 def cmd_preview(args) -> int:
+    settle_options(args)
+    if args.svg:
+        for name in ("ascii", "unit", "ladder"):
+            if getattr(args, name):
+                _note(f"--{name} makes no difference to an SVG; ignoring it")
+        args.ascii = False
+    settle_look(args)
+    args.unit = args.unit or DEFAULT_UNIT
+    args.ladder = args.ladder or DEFAULT_LADDER
     placements = build_placements(args)
     plan = make_plan(args, placements, args.unit)
     if plan.count_for(4) > MAX_PER_DAY:
@@ -227,6 +310,18 @@ def _branch_state(repo: str, branch: str) -> str:
 
 
 def cmd_paint(args) -> int:
+    settle_options(args)
+    settle_look(args)
+    args.ladder = args.ladder or DEFAULT_LADDER
+    if args.seed is None:
+        args.seed = 0
+    elif args.content != "lorem":
+        _note("--seed only varies the lorem ipsum; ignoring it with --content FILE")
+    if args.user and not args.auto_unit:
+        _note("only --auto-unit uses --user here; ignoring it")
+    if args.today and args.today > _utc_today():
+        raise CliError("--today can't be in the future here: paint never dates a commit "
+                       "today or later")
     repo = os.path.abspath(os.path.expanduser(args.repo))
     if os.path.exists(repo) and not os.path.isdir(repo):
         raise CliError(f"{repo} is a file, not a folder")
@@ -255,7 +350,7 @@ def cmd_paint(args) -> int:
         unit = max(unit or 1, unit_for_baseline(busiest, args.ladder))
         print(f"your busiest real day in that range had {busiest} contributions -> unit {unit}")
     elif args.baseline is not None:
-        unit = unit_for_baseline(args.baseline, args.ladder)
+        unit = max(unit or 1, unit_for_baseline(args.baseline, args.ladder))
     if unit is None:
         unit = DEFAULT_UNIT
 
@@ -266,7 +361,7 @@ def cmd_paint(args) -> int:
         raise CliError(f"that's {plan.count_for(4)} commits on the darkest days; keep it under "
                        f"{MAX_PER_DAY} with a smaller --unit or --ladder")
 
-    show_pages(placements, plan.levels, args)
+    show_pages(placements, plan.levels, args, theme=args.theme)
     print(plan.summary())
     print(f"author:  {who}")
     print(f"repo:    {repo}  (branch {args.branch}, {_branch_state(repo, args.branch)})")
@@ -310,6 +405,7 @@ def cmd_paint(args) -> int:
 
 
 def cmd_verify(args) -> int:
+    settle_look(args)
     repo = os.path.abspath(os.path.expanduser(args.repo))
     if not os.path.isdir(os.path.join(repo, ".git")):
         raise CliError(f"{repo} isn't a git repo painted by Tessera")
@@ -396,6 +492,8 @@ def cmd_verify(args) -> int:
 
 
 def cmd_gallery(args) -> int:
+    settle_look(args)
+    palette = PALETTES[args.theme]
     color = _use_color(args)
     shades = " ░▒▓█"
     for name, (desc, make) in art.GALLERY.items():
@@ -405,7 +503,7 @@ def cmd_gallery(args) -> int:
         for row in g.rows:
             if color:
                 line = "".join(
-                    "\x1b[38;2;{};{};{}m■\x1b[0m".format(*_rgb(PALETTES["dark"][v])) if v
+                    "\x1b[38;2;{};{};{}m■\x1b[0m".format(*_rgb(palette[v])) if v
                     else " " for v in row)
             else:
                 line = "".join(shades[v] for v in row)
@@ -477,18 +575,22 @@ def build_parser() -> argparse.ArgumentParser:
     calib = argparse.ArgumentParser(add_help=False)
     cg = calib.add_argument_group("shading")
     cg.add_argument("--unit", type=_int_between(1, 1250, "--unit"), metavar="N",
-                    help=f"commits per ladder step (default {DEFAULT_UNIT})")
-    cg.add_argument("--ladder", type=_ladder, default=DEFAULT_LADDER, metavar="A,B,C,D",
-                    help="steps for shades 1-4 (default 1,3,5,8)")
+                    help=f"commits per ladder step (default {DEFAULT_UNIT}). In `paint`, "
+                         "--baseline and --auto-unit can raise it, never lower it")
+    cg.add_argument("--ladder", type=_ladder, metavar="A,B,C,D",
+                    help="how many steps each of the shades 1-4 gets (default 1,3,5,8); a day "
+                         "gets steps x unit commits")
 
-    sp = sub.add_parser("preview", parents=[calib], help="show the drawing; writes nothing",
+    sp = sub.add_parser("preview", parents=[calib], 
+                        help="show the drawing; writes nothing unless you add --svg",
                         formatter_class=argparse.RawDescriptionHelpFormatter)
     add_source(sp)
     add_where(sp)
-    sp.add_argument("--theme", choices=["dark", "light"], default="dark")
-    sp.add_argument("--ascii", action="store_true", help="plain characters, no colour")
-    sp.add_argument("--svg", metavar="FILE", help="write an SVG picture instead")
-    sp.set_defaults(func=cmd_preview, unit=DEFAULT_UNIT)
+    add_look(sp)
+    sp.add_argument("--svg", metavar="FILE",
+                    help="write an SVG picture to FILE instead of drawing in the terminal; "
+                         "replaces FILE if it exists")
+    sp.set_defaults(func=cmd_preview)
 
     sp = sub.add_parser("paint", parents=[calib], help="make the commits in an art repo")
     sp.add_argument("repo", help="folder for the art repo (created if missing)")
@@ -497,41 +599,48 @@ def build_parser() -> argparse.ArgumentParser:
     ig = sp.add_argument_group("who the commits belong to (must be you)")
     ig.add_argument("--name", help="default: git config user.name")
     ig.add_argument("--email", help="default: git config user.email; must be on your account")
-    ig.add_argument("--user", metavar="LOGIN", help="your GitHub username (default: from the "
-                                                    "remote URL)")
+    ig.add_argument("--user", metavar="LOGIN", help="your GitHub username, for --auto-unit "
+                                                    "(default: from the remote URL)")
     sg = sp.add_argument_group("more shading")
+    sg = sg.add_mutually_exclusive_group()
     sg.add_argument("--baseline", type=_int_between(0, 100_000, "--baseline"), metavar="N",
-                    help="your busiest real day's contributions; sets the unit to match")
+                    help="how many contributions your busiest real day has; picks a unit big "
+                         "enough that real activity stays the palest shade")
     sg.add_argument("--auto-unit", action="store_true",
-                    help="look up your busiest real day on GitHub (needs a token)")
+                    help="like --baseline, but looks your busiest real day up on GitHub (needs "
+                         "a token)")
     og = sp.add_argument_group("output")
     og.add_argument("--content", default="lorem", metavar="lorem|FILE",
-                    help="text inside the commits: lorem ipsum, or lines of a text file")
-    og.add_argument("--seed", type=int, default=0, help="lorem ipsum variation")
-    og.add_argument("--branch", default="main", help="must be the repo's default branch")
+                    help="text inside the commits: lorem ipsum (the default), or the lines of a "
+                         "text file. The file's name goes into the art repo's README")
+    og.add_argument("--seed", type=int, metavar="N",
+                    help="any whole number; each gives different lorem ipsum (default 0)")
+    og.add_argument("--branch", default="main", metavar="NAME",
+                    help="branch to paint on (default main); squares only count on the repo's "
+                         "default branch")
     og.add_argument("--allow-existing", action="store_true",
                     help="paint even if the repo has commits Tessera didn't make "
                          "(normally refused, to protect real projects)")
-    og.add_argument("--push", action="store_true", help="git push when done")
+    og.add_argument("--push", action="store_true", 
+                    help="run `git push -u origin BRANCH` when done")
     og.add_argument("--yes", "-y", action="store_true", help="don't ask before painting")
     og.add_argument("--dry-run", action="store_true", help="show the plan, then stop: writes nothing, and stays "
                                                              "offline unless --auto-unit is given")
     og.add_argument("--no-email-check", action="store_true",
                     help="don't ask GitHub whether the email is on your account (it only "
                          "asks if it finds a token, and never with --dry-run)")
-    og.add_argument("--ascii", action="store_true", help="plain characters, no colour")
+    add_look(og)
     sp.set_defaults(func=cmd_paint)
 
     sp = sub.add_parser("verify", help="compare the art with what GitHub actually shows")
     sp.add_argument("repo", nargs="?", default=".", help="the art repo (default: here)")
     sp.add_argument("--user", metavar="LOGIN", help="GitHub username (default: from remote)")
-    sp.add_argument("--theme", choices=["dark", "light"], default="dark")
-    sp.add_argument("--ascii", action="store_true")
-    sp.add_argument("--today", help=argparse.SUPPRESS)
+    add_look(sp)
+    add_today(sp)
     sp.set_defaults(func=cmd_verify)
 
     sp = sub.add_parser("gallery", help="list built-in art and fonts")
-    sp.add_argument("--ascii", action="store_true")
+    add_look(sp)
     sp.set_defaults(func=cmd_gallery)
 
     sp = sub.add_parser("wipe", help="how to remove the drawing (delete the repo)")
