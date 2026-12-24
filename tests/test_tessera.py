@@ -424,7 +424,8 @@ class ArtRepoTests(unittest.TestCase):
 
     def git(self, *args, cwd=None):
         return subprocess.run(["git", "-c", "user.name=Ada", "-c", f"user.email={ARTIST.email}",
-                               "-c", "commit.gpgsign=false", *args], cwd=cwd or self.repo,
+                               "-c", "commit.gpgsign=false", "-c", "gc.auto=0",
+                               "-c", "maintenance.auto=false", *args], cwd=cwd or self.repo,
                               capture_output=True, text=True, check=True).stdout.strip()
 
     def real_project(self, path=None, branch="main"):
