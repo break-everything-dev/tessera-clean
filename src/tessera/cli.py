@@ -12,6 +12,7 @@ from typing import Dict, List, Optional
 
 from . import __version__, art, content, fonts, github, image, painter
 from .calendar import ROLLING, Page, parse_where
+from .gitenv import shown
 from .grid import Grid
 from .identity import IdentityError, resolve, validate
 from .plan import (DEFAULT_LADDER, DEFAULT_UNIT, Plan, negative, parse_ladder, place,
@@ -188,11 +189,19 @@ def _busiest_real_day(login: str, pages: List[Page], token: str) -> int:
     return busiest
 
 
+def _branch_state(repo: str, branch: str) -> str:
+    n = painter.commit_count(repo, branch)
+    if not n:
+        return "no commits yet"
+    return f"{n} commit{'s' if n != 1 else ''} already there"
+
+
 def cmd_paint(args) -> int:
     repo = os.path.abspath(os.path.expanduser(args.repo))
     if os.path.exists(repo) and not os.path.isdir(repo):
         raise CliError(f"{repo} is a file, not a folder")
     painter.check_branch_name(args.branch)
+    painter.check_target(repo, args.branch, args.allow_existing)
     lines = content.source(args.content, args.seed)  # fails now if the file is missing
     placements = build_placements(args)
     pages = [pl.page for pl in placements]
@@ -238,7 +247,12 @@ def cmd_paint(args) -> int:
     show_pages(placements, plan.levels, args)
     print(plan.summary())
     print(f"author:  {who}")
-    print(f"repo:    {repo}  (branch {args.branch})")
+    print(f"repo:    {repo}  (branch {args.branch}, {_branch_state(repo, args.branch)})")
+    undo = painter.undo_commands(repo, args.branch)
+    if undo:
+        print("to undo this paint later:")
+        for command in undo:
+            print(f"  {command}")
     note = rolling_note(placements)
     if note:
         print(note)
@@ -255,18 +269,20 @@ def cmd_paint(args) -> int:
 
     label = "lorem ipsum" if args.content == "lorem" else \
         f"lines from {os.path.basename(args.content)}"
-    n = painter.paint(repo, plan, who, lines, args.branch, content_label=label)
+    n = painter.paint(repo, plan, who, lines, args.branch, content_label=label,
+                      allow_existing=args.allow_existing)
     print(f"painted {n} commits into {repo}")
     if args.push:
         painter.push(repo, args.branch)
         print("pushed. GitHub can take up to a day to redraw the graph; then run "
-              f"`tessera verify {args.repo}`")
+              f"`{shown('tessera', 'verify', args.repo)}`")
     elif not painter.remote_url(repo):
         print("next: create an EMPTY repo on GitHub (no README), then\n"
-              f"  git -C {repo} remote add origin https://github.com/YOU/REPO.git\n"
-              f"  git -C {repo} push -u origin {args.branch}")
+              f"  {shown('git', '-C', repo, 'remote', 'add', 'origin')} "
+              "https://github.com/YOU/REPO.git\n"
+              f"  {shown('git', '-C', repo, 'push', '-u', 'origin', args.branch)}")
     else:
-        print(f"next: git -C {repo} push -u origin {args.branch}")
+        print(f"next: {shown('git', '-C', repo, 'push', '-u', 'origin', args.branch)}")
     return 0
 
 
@@ -376,8 +392,18 @@ def cmd_gallery(args) -> int:
 
 def cmd_wipe(args) -> int:
     repo = os.path.abspath(os.path.expanduser(args.repo))
-    url = painter.remote_url(repo) if os.path.isdir(os.path.join(repo, ".git")) else None
-    slug = github.repo_from_remote(url)
+    if not os.path.isdir(os.path.join(repo, ".git")):
+        raise CliError(f"{repo} isn't a git repo painted by Tessera. Run this on your art "
+                       "folder. If that folder is gone, delete the art repo on GitHub by hand: "
+                       "its Settings page, Danger zone.")
+    if not painter.has_commits(repo):
+        raise CliError(f"nothing has been painted in {repo} yet, so there's nothing to wipe")
+    foreign = painter.foreign_commit(repo)
+    if foreign:
+        raise CliError(f"{repo} isn't an art repo: it has commits Tessera didn't make (the "
+                       f"newest is {foreign!r}). Deleting it would destroy more than a drawing, "
+                       "so Tessera won't help with that.")
+    slug = github.repo_from_remote(painter.remote_url(repo))
     print("Deleting the GitHub repo removes every square it drew; nothing else on your "
           "profile is touched. (Force-pushing a new history isn't enough: GitHub can keep "
           "counting the old commits.)")
@@ -387,11 +413,25 @@ def cmd_wipe(args) -> int:
         return 0
     if not args.delete_remote:
         print(f"\nTo delete it: https://github.com/{slug}/settings  (Danger zone)\n"
-              f"or: tessera wipe {args.repo} --delete-remote   (uses the GitHub CLI)\n"
+              f"or: {shown('tessera', 'wipe', args.repo, '--delete-remote')}   "
+              "(uses the GitHub CLI)\n"
               f"Afterwards you can remove {repo}.")
         return 0
     if not shutil.which("gh"):
         raise CliError(f"the GitHub CLI isn't installed; use https://github.com/{slug}/settings")
+    # The local folder is an art repo; make sure the one on GitHub is the same one.
+    if painter.is_shallow(repo):
+        raise CliError(f"{repo} is a shallow clone, so Tessera can't see everything that is in "
+                       f"{slug}. Run `{shown('git', '-C', repo, 'fetch', '--unshallow')}` and try "
+                       "again.")
+    tips = painter.remote_tips(repo)
+    if not tips:
+        raise CliError(f"{slug} is empty on GitHub: this drawing was never pushed there")
+    if not all(painter.is_known(repo, sha) for sha in tips):
+        raise CliError(f"{slug} has commits on GitHub that aren't in {repo}, so it may not be "
+                       f"just a drawing. Look at https://github.com/{slug} first. If it is your "
+                       f"art repo, run `{shown('git', '-C', repo, 'fetch', '--tags', 'origin')}` "
+                       "and try again.")
     print(f"handing over to `gh repo delete {slug}`; it will ask you to confirm. If it says "
           "you need the delete_repo scope, run `gh auth refresh -s delete_repo` first.")
     return subprocess.call(["gh", "repo", "delete", slug])
@@ -443,6 +483,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="text inside the commits: lorem ipsum, or lines of a text file")
     og.add_argument("--seed", type=int, default=0, help="lorem ipsum variation")
     og.add_argument("--branch", default="main", help="must be the repo's default branch")
+    og.add_argument("--allow-existing", action="store_true",
+                    help="paint even if the repo has commits Tessera didn't make "
+                         "(normally refused, to protect real projects)")
     og.add_argument("--push", action="store_true", help="git push when done")
     og.add_argument("--yes", "-y", action="store_true", help="don't ask before painting")
     og.add_argument("--dry-run", action="store_true", help="show the plan, write nothing")

@@ -113,6 +113,14 @@ After pushing, `tessera verify` shows the graph as GitHub drew it, counts the sq
 
 **Delete the repo on GitHub.** That removes every square it drew and touches nothing else. `tessera wipe art` prints the link, and `tessera wipe art --delete-remote` does it with the GitHub CLI (which asks you to confirm).
 
+**Undo one paint.** If the repo already has commits, Tessera prints the exact command that undoes the paint before it asks to go ahead. It looks like this:
+
+```sh
+git -C art reset --hard 1a2b3c4...
+```
+
+That also gets you out if a drawing ever ends up in the wrong repo. The place to go back to is saved too, as `before` in the last entry of `.git/tessera/plans.json`. If you had already pushed, follow it with `git -C art push --force-with-lease origin main`; anyone else who uses that repo has to fetch the change.
+
 Force-pushing a different history into the same repo is *not* enough: GitHub can keep counting the old commits. To redraw, delete the repo, create a new empty one, and paint again.
 
 ## The rules GitHub plays by
@@ -130,7 +138,8 @@ New commits can take up to 24 hours to appear.
 
 - Tessera paints only as **you**. It refuses AI-assistant and bot identities (Claude, GitHub Actions, Dependabot, …) and addresses GitHub can't link to anyone (`@localhost`, `.local`, `example.com`), so an agent's sandbox can't quietly sign your art as itself.
 - It needs no credentials. Pushing uses whatever login git already has. A token (`GITHUB_TOKEN`, `GH_TOKEN` or `gh auth login`) is only used to read your calendar for `verify` and `--auto-unit`, and to check that your email is on your account.
-- It writes only to the art repo you point it at, refuses a folder with uncommitted changes, and asks before painting (`--yes` skips the question, `--dry-run` shows the plan and stops).
+- It paints only into an empty repo or one it painted before. If the repo has even one commit Tessera didn't make, on any branch, it stops (`--allow-existing` overrides that). It also refuses a folder with uncommitted changes, and asks before painting (`--yes` skips the question, `--dry-run` shows the plan and stops).
+- `tessera wipe` checks the same thing before it offers to delete anything, and `--delete-remote` also checks that the repo on GitHub holds nothing your folder doesn't. If Tessera can't read a repo's history for any reason, it stops.
 - The art repo gets a README saying plainly that it's a drawing.
 
 ## Under the hood

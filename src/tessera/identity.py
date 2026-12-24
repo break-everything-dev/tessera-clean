@@ -18,6 +18,7 @@ import subprocess
 from dataclasses import dataclass
 from typing import Optional
 
+from .gitenv import git_env
 
 class IdentityError(ValueError):
     pass
@@ -47,7 +48,8 @@ def git_config(key: str, cwd: Optional[str] = None) -> Optional[str]:
     the identity of whatever repo you happen to be standing in can't leak in."""
     cmd = ["git", "config", "--get", key] if cwd else ["git", "config", "--global", "--get", key]
     try:
-        out = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False)
+        out = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False,
+                             env=git_env())
         value = out.stdout.strip()
         if not value and not cwd:
             out = subprocess.run(["git", "config", "--system", "--get", key],

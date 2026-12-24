@@ -412,13 +412,330 @@ class PainterTests(unittest.TestCase):
         self.assertEqual(self.git("status", "--porcelain"), "")
 
 
+class ArtRepoTests(unittest.TestCase):
+    """paint and wipe must leave repos alone that hold somebody's real work."""
+
+    IDENT = ["--name", ARTIST.name, "--email", ARTIST.email, "--no-email-check"]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = os.path.join(self.tmp.name, "art")
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", "-c", "user.name=Ada", "-c", f"user.email={ARTIST.email}",
+                               "-c", "commit.gpgsign=false", *args], cwd=cwd or self.repo,
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def real_project(self, path=None, branch="main"):
+        path = path or self.repo
+        os.makedirs(path)
+        self.git("init", "-q", cwd=path)
+        self.git("symbolic-ref", "HEAD", f"refs/heads/{branch}", cwd=path)
+        with open(os.path.join(path, "app.py"), "w") as f:
+            f.write("print('real work')\n")
+        self.git("add", "app.py", cwd=path)
+        self.git("commit", "-q", "-m", "Real work", cwd=path)
+        return self.git("rev-parse", "HEAD", cwd=path)
+
+    def cli_paint(self, *extra, text="I", where="2019"):
+        return run_cli("paint", self.repo, "--yes", "--ascii", "--unit", "1", "--text", text,
+                       "--where", where, *self.IDENT, "--today", TODAY.isoformat(), *extra)
+
+    def test_paint_refuses_a_real_project(self):
+        tip = self.real_project()
+        for extra in ([], ["--dry-run"]):
+            code, out, err = self.cli_paint(*extra)
+            self.assertEqual(code, 1)
+            self.assertIn("isn't an art repo", err)
+            self.assertIn("Real work", err)
+            self.assertIn("--allow-existing", err)
+        self.assertEqual(self.git("rev-parse", "HEAD"), tip)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def test_paint_refuses_when_the_real_work_is_on_another_branch(self):
+        self.real_project(branch="develop")
+        code, _, err = self.cli_paint()
+        self.assertEqual(code, 1)
+        self.assertIn("isn't an art repo", err)
+        self.assertEqual(self.git("branch", "--format=%(refname:short)"), "develop")
+
+    def test_library_paint_refuses_too(self):
+        self.real_project()
+        pages = parse_where("2019", TODAY)
+        plan = Plan(place(pages, [fonts.render("I")]), unit=1)
+        with self.assertRaises(painter.PaintError):
+            painter.paint(self.repo, plan, ARTIST, content.lorem())
+
+    def test_real_work_on_top_of_art_is_noticed(self):
+        self.assertEqual(self.cli_paint()[0], 0)
+        with open(os.path.join(self.repo, "notes.txt"), "w") as f:
+            f.write("mine\n")
+        self.git("add", "notes.txt")
+        self.git("commit", "-q", "-m", "My notes")
+        code, _, err = self.cli_paint(where="2018")
+        self.assertEqual(code, 1)
+        self.assertIn("My notes", err)
+
+    def test_override_paints_and_the_undo_command_works(self):
+        tip = self.real_project()
+        code, out, err = self.cli_paint("--allow-existing")
+        self.assertEqual(code, 0, err)
+        self.assertIn("1 commit already there", out)
+        self.assertIn(f"reset --hard {tip}", out)
+        self.assertNotEqual(self.git("rev-parse", "HEAD"), tip)
+        self.git("reset", "--hard", tip)
+        self.assertEqual(os.listdir(self.repo).count("canvas"), 0)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(painter.load_plans(self.repo), [], "an undone paint isn't expected")
+
+    def test_undo_command_for_a_new_branch(self):
+        self.real_project(branch="develop")
+        undo = painter.undo_commands(self.repo, "main")
+        self.assertEqual(len(undo), 1)
+        self.assertIn("branch -D main", undo[0])
+        self.assertEqual(painter.undo_commands(os.path.join(self.tmp.name, "new"), "main"), [])
+
+    def test_undoing_one_paint_keeps_the_others(self):
+        self.assertEqual(self.cli_paint(where="2018")[0], 0)
+        tip = self.git("rev-parse", "HEAD")
+        code, out, _ = self.cli_paint(where="2019")
+        self.assertEqual(code, 0)
+        self.assertIn(f"reset --hard {tip}", out)
+        self.assertEqual(len(painter.load_plans(self.repo)), 2)
+        self.git("reset", "--hard", tip)
+        plans = painter.load_plans(self.repo)
+        self.assertEqual([p.page_labels for p in plans], [["2018"]])
+
+    def test_records_written_without_tips_still_count(self):
+        self.assertEqual(self.cli_paint()[0], 0)
+        f = painter.plan_file(self.repo)
+        entries = json.loads(f.read_text())
+        for e in entries:
+            for key in ("branch", "before", "after"):
+                del e[key]
+        f.write_text(json.dumps(entries))
+        self.assertEqual(len(painter.load_plans(self.repo)), 1)
+        self.assertEqual(self.cli_paint(where="2018")[0], 0)
+
+    def test_an_unreadable_history_is_refused(self):
+        self.real_project()
+        self.git("remote", "add", "origin", "https://github.com/ada/app.git")
+        with open(os.path.join(self.repo, ".git", "refs", "heads", "broken"), "w"):
+            pass
+        code, _, err = self.cli_paint()
+        self.assertEqual(code, 1)
+        self.assertIn("couldn't read the history", err)
+        with mock.patch("subprocess.call") as call:
+            self.assertEqual(run_cli("wipe", self.repo, "--delete-remote")[0], 1)
+        call.assert_not_called()
+
+    def test_git_settings_cannot_fool_the_check(self):
+        tip = self.real_project()
+        for key, value in (("diff.orderFile", "missing"), ("log.showRoot", "false"),
+                           ("i18n.logOutputEncoding", "UTF-16"), ("log.showSignature", "true"),
+                           ("color.ui", "always")):
+            self.git("config", key, value)
+            code, _, err = self.cli_paint()
+            self.assertEqual(code, 1, key)
+            self.assertTrue("isn't an art repo" in err or "couldn't read" in err, (key, err))
+            self.git("config", "--unset", key)
+        self.assertEqual(self.git("rev-parse", "HEAD"), tip)
+
+    def test_git_settings_do_not_get_in_the_way_of_art(self):
+        self.assertEqual(self.cli_paint()[0], 0)
+        for key, value in (("log.showRoot", "false"), ("log.showSignature", "true"),
+                           ("i18n.logOutputEncoding", "UTF-16"), ("color.ui", "always")):
+            self.git("config", key, value)
+            self.assertIsNone(painter.foreign_commit(self.repo), key)
+            self.git("config", "--unset", key)
+
+    def test_merges_are_not_ours(self):
+        self.assertEqual(self.cli_paint()[0], 0)
+        base = self.git("rev-list", "--max-parents=0", "HEAD")
+        self.git("checkout", "-q", "-b", "side", base)
+        self.assertEqual(self.cli_paint("--branch", "side", where="2018")[0], 0)
+        self.git("merge", "-q", "--no-edit", "main")
+        self.assertIn("Merge", painter.foreign_commit(self.repo))
+
+    def test_a_stash_is_not_real_work(self):
+        self.assertEqual(self.cli_paint()[0], 0)
+        with open(os.path.join(self.repo, "README.md"), "a") as f:
+            f.write("edit\n")
+        self.git("stash")
+        self.assertEqual(self.cli_paint(where="2018")[0], 0)
+
+    def test_a_shallow_clone_can_be_painted_but_not_wiped(self):
+        self.assertEqual(self.cli_paint()[0], 0)
+        clone = os.path.join(self.tmp.name, "clone")
+        self.git("clone", "-q", "--depth", "3", "file://" + self.repo.replace(os.sep, "/"), clone)
+        self.repo = clone
+        code, _, err = self.cli_paint(where="2018")
+        self.assertEqual(code, 0, err)
+        self.git("remote", "set-url", "origin", "https://github.com/ada/art.git")
+        code, _, err, call = self.wipe_remote([self.git("rev-parse", "HEAD")])
+        self.assertEqual(code, 1)
+        self.assertIn("--unshallow", err)
+        call.assert_not_called()
+
+    def test_undo_when_nothing_was_checked_out(self):
+        self.assertEqual(self.cli_paint()[0], 0)
+        other = os.path.join(self.tmp.name, "other")
+        os.makedirs(other)
+        self.git("init", "-q", cwd=other)
+        self.git("symbolic-ref", "HEAD", "refs/heads/main", cwd=other)
+        self.git("fetch", "-q", self.repo, "main:refs/remotes/origin/art", cwd=other)
+        self.repo = other
+        undo = painter.undo_commands(self.repo, "main")
+        self.assertEqual(self.cli_paint(where="2018")[0], 0)
+        self.assertEqual(len(painter.load_plans(self.repo)), 1)
+        self.assertEqual(len(undo), 2)
+        for command in undo:
+            if os.name != "nt":
+                subprocess.run(command, shell=True, check=True, capture_output=True)
+        if os.name != "nt":
+            self.assertEqual(os.listdir(self.repo), [".git"])
+            self.assertIsNone(painter.branch_tip(self.repo, "main"))
+            self.assertEqual(painter.load_plans(self.repo), [])
+
+    @unittest.skipIf(os.name == "nt", "POSIX quoting")
+    def test_undo_command_survives_odd_names(self):
+        self.repo = os.path.join(self.tmp.name, "my $HOME `art` \"x\" it's")
+        self.assertEqual(self.cli_paint(where="2018")[0], 0)
+        tip = self.git("rev-parse", "HEAD")
+        undo = painter.undo_commands(self.repo, "main")
+        self.assertEqual(self.cli_paint()[0], 0)
+        subprocess.run(undo[0], shell=True, check=True, capture_output=True)
+        self.assertEqual(self.git("rev-parse", "HEAD"), tip)
+
+    def test_a_rewritten_paint_is_still_expected(self):
+        self.assertEqual(self.cli_paint()[0], 0)
+        self.git("commit", "-q", "--amend", "-m", "Another message")  # same day, new id
+        self.assertEqual(len(painter.load_plans(self.repo)), 1)
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.assertEqual(painter.load_plans(self.repo), [], "its last day lost a commit")
+
+    def test_a_branch_open_in_another_worktree_is_left_alone(self):
+        self.assertEqual(self.cli_paint()[0], 0)
+        self.git("checkout", "-q", "-b", "other")
+        self.git("worktree", "add", "-q", os.path.join(self.tmp.name, "wt"), "main")
+        code, _, err = self.cli_paint(where="2018")
+        self.assertEqual(code, 1)
+        self.assertIn("checked out in", err)
+
+    def test_files_git_ignores_are_not_overwritten(self):
+        os.makedirs(self.repo)
+        self.git("init", "-q")
+        readme = os.path.join(self.repo, "README.md")
+        with open(readme, "w") as f:
+            f.write("not saved anywhere else\n")
+        self.git("config", "status.showUntrackedFiles", "no")
+        self.assertEqual(self.cli_paint()[0], 1)
+        with open(os.path.join(self.repo, ".git", "info", "exclude"), "a") as f:
+            f.write("README.md\n")
+        code, _, err = self.cli_paint()
+        self.assertEqual(code, 1)
+        self.assertIn("isn't in git", err)
+        with open(readme) as f:
+            self.assertEqual(f.read(), "not saved anywhere else\n")
+
+    def test_git_variables_from_a_hook_are_ignored(self):
+        project = os.path.join(self.tmp.name, "project")
+        tip = self.real_project(project)
+        with mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(project, ".git"),
+                                          "GIT_WORK_TREE": project}):
+            code, _, err = self.cli_paint()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=project), tip)
+        self.assertTrue(os.path.isdir(os.path.join(self.repo, "canvas")))
+
+    def test_a_fresh_clone_of_an_art_repo_can_be_painted(self):
+        self.assertEqual(self.cli_paint()[0], 0)
+        clone = os.path.join(self.tmp.name, "clone")
+        self.git("clone", "-q", self.repo, clone)
+        self.repo = clone
+        code, _, err = self.cli_paint(where="2018")
+        self.assertEqual(code, 0, err)
+
+    def test_folder_inside_a_real_project_is_a_new_repo(self):
+        parent = os.path.join(self.tmp.name, "project")
+        tip = self.real_project(parent)
+        self.repo = os.path.join(parent, "art")
+        os.makedirs(self.repo)
+        code, out, err = self.cli_paint()
+        self.assertEqual(code, 0, err)
+        self.assertIn("no commits yet", out)
+        self.assertNotIn("to undo", out)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=parent), tip)
+
+    def test_wipe_gives_no_advice_for_other_repos(self):
+        self.real_project()
+        self.git("remote", "add", "origin", "https://github.com/ada/app.git")
+        with mock.patch("subprocess.call") as call:
+            for extra in ([], ["--delete-remote"]):
+                code, out, err = run_cli("wipe", self.repo, *extra)
+                self.assertEqual(code, 1)
+                self.assertNotIn("ada/app", out + err)
+                self.assertNotIn("removes every square", out)
+                self.assertIn("isn't an art repo", err)
+        call.assert_not_called()
+
+    def test_wipe_needs_something_painted(self):
+        code, _, err = run_cli("wipe", self.tmp.name)
+        self.assertEqual(code, 1)
+        self.assertIn("isn't a git repo painted by Tessera", err)
+        os.makedirs(self.repo)
+        self.git("init", "-q")
+        code, _, err = run_cli("wipe", self.repo)
+        self.assertEqual(code, 1)
+        self.assertIn("nothing has been painted", err)
+
+    def wipe_remote(self, heads):
+        with mock.patch("shutil.which", return_value="gh"), \
+                mock.patch.object(painter, "remote_tips", return_value=heads), \
+                mock.patch("subprocess.call", return_value=0) as call:
+            code, out, err = run_cli("wipe", self.repo, "--delete-remote")
+        return code, out, err, call
+
+    def test_wipe_hands_over_an_art_repo(self):
+        self.assertEqual(self.cli_paint()[0], 0)
+        self.git("remote", "add", "origin", "https://github.com/ada/art.git")
+        code, out, _ = run_cli("wipe", self.repo)
+        self.assertEqual(code, 0)
+        self.assertIn("https://github.com/ada/art/settings", out)
+        code, _, err, call = self.wipe_remote([self.git("rev-parse", "HEAD")])
+        self.assertEqual(code, 0, err)
+        call.assert_called_once_with(["gh", "repo", "delete", "ada/art"])
+
+    def test_wipe_stops_if_github_holds_something_else(self):
+        self.assertEqual(self.cli_paint()[0], 0)
+        self.git("remote", "add", "origin", "https://github.com/ada/app.git")
+        for heads, message in ((["1" * 40], "aren't in"), ([], "never pushed")):
+            code, _, err, call = self.wipe_remote(heads)
+            self.assertEqual(code, 1)
+            self.assertIn(message, err)
+            call.assert_not_called()
+
+    def test_remote_tips_reads_the_remote(self):
+        self.assertEqual(self.cli_paint()[0], 0)
+        clone = os.path.join(self.tmp.name, "clone")
+        self.git("clone", "-q", self.repo, clone)
+        self.assertEqual(painter.remote_tips(clone), [self.git("rev-parse", "HEAD")])
+
+
 class GitHubTests(unittest.TestCase):
     def test_remote_parsing(self):
         for url in ("https://github.com/ada/art.git", "git@github.com:ada/art.git",
                     "https://github.com/ada/art", "ssh://git@github.com/ada/art.git"):
             self.assertEqual(github.owner_from_remote(url), "ada", url)
             self.assertEqual(github.repo_from_remote(url), "ada/art", url)
-        self.assertIsNone(github.owner_from_remote("https://gitlab.com/ada/art"))
+        for url in ("ssh://git@ssh.github.com:443/ada/art.git", "ada@github.com:ada/art",
+                    "https://token@github.com/ada/art.git/"):
+            self.assertEqual(github.repo_from_remote(url), "ada/art", url)
+        for url in ("https://gitlab.com/ada/art", "https://notgithub.com/ada/art", None, "",
+                    "/backup/github.com/ada/art.git", "https://evil.example/github.com/ada/art"):
+            self.assertIsNone(github.owner_from_remote(url), url)
+            self.assertIsNone(github.repo_from_remote(url), url)
 
     def test_calendar_parsing(self):
         fake = {"data": {"user": {"contributionsCollection": {"contributionCalendar": {

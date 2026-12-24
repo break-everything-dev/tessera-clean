@@ -111,16 +111,18 @@ def account_emails(token: str) -> Optional[List[str]]:
         return None
 
 
-def owner_from_remote(url: Optional[str]) -> Optional[str]:
-    """'you' from https://github.com/you/art.git or git@github.com:you/art.git."""
-    if not url:
-        return None
-    m = re.search(r"github\.com[:/]+([^/]+)/[^/]+?(?:\.git)?/?$", url)
-    return m.group(1) if m else None
+_REMOTE = re.compile(
+    r"(?:(?:https?|ssh|git)://(?:[^@/]+@)?(?:www\.|ssh\.)?github\.com(?::\d+)?/"  # a URL
+    r"|(?:[^@/:]+@)?github\.com:)"                                               # git@...:
+    r"/*([^/]+/[^/]+?)(?:\.git)?/?", re.I)
 
 
 def repo_from_remote(url: Optional[str]) -> Optional[str]:
-    if not url:
-        return None
-    m = re.search(r"github\.com[:/]+([^/]+/[^/]+?)(?:\.git)?/?$", url)
+    """'you/art' from https://github.com/you/art.git or git@github.com:you/art.git."""
+    m = _REMOTE.fullmatch(url or "")
     return m.group(1) if m else None
+
+
+def owner_from_remote(url: Optional[str]) -> Optional[str]:
+    slug = repo_from_remote(url)
+    return slug.split("/")[0] if slug else None
