@@ -452,4 +452,9 @@ def push(path: str, branch: str = "main", remote: str = "origin") -> None:
         )
     proc = subprocess.run(["git", "push", "-u", remote, branch], cwd=path, env=git_env())
     if proc.returncode != 0:
-        raise PaintError("git push failed (see above)")
+        raise PaintError(
+            "git push failed (see above). The commits are still in the local folder.\n"
+            "If GitHub says the push would publish a private email address (GH007), paint again "
+            "in a new folder\nwith your users.noreply.github.com address: "
+            "https://github.com/settings/emails shows it."
+        )

@@ -1122,6 +1122,45 @@ class OptionTests(unittest.TestCase):
             self.assertNotEqual(self.plan("--theme", "light"), self.plan("--theme", "dark"))
 
 
+class PublicDetailsTests(unittest.TestCase):
+    """People should know what a painted repo shows about them."""
+
+    def test_the_plan_says_the_author_is_public(self):
+        with tempfile.TemporaryDirectory() as d:
+            _, out, _ = run_cli("paint", os.path.join(d, "art"), "--dry-run", "--ascii",
+                                "--text", "I", "--where", "2019", "--name", ARTIST.name,
+                                "--email", ARTIST.email)
+        self.assertIn(str(ARTIST), out)
+        self.assertIn("anyone can read it", out)
+
+    def test_nothing_else_is_written(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = os.path.join(d, "art")
+            book = os.path.join(d, "my-book.txt")
+            with open(book, "w") as f:
+                f.write("a line\n")
+            code, _, err = run_cli("paint", repo, "--yes", "--ascii", "--text", "I", "--unit", "1",
+                                   "--where", "2019", "--content", book, "--name", ARTIST.name,
+                                   "--email", ARTIST.email, "--no-email-check")
+            self.assertEqual(code, 0, err)
+            files = subprocess.run(["git", "ls-files"], cwd=repo, capture_output=True,
+                                   text=True).stdout.split()
+            others = [f for f in files if not f.startswith("canvas/")]
+            self.assertEqual(others, ["README.md"])
+            log = subprocess.run(["git", "log", "-p"], cwd=repo, capture_output=True,
+                                 text=True).stdout
+            self.assertIn("lines from my-book.txt", log)
+            self.assertNotIn(os.path.basename(d), log, "no local paths")
+
+    def test_failed_push_explains_the_private_email_rule(self):
+        done = subprocess.CompletedProcess([], 1)
+        with mock.patch.object(painter, "remote_url", return_value="x"), \
+                mock.patch("subprocess.run", return_value=done):
+            with self.assertRaises(painter.PaintError) as ctx:
+                painter.push("art")
+        self.assertIn("users.noreply.github.com", str(ctx.exception))
+
+
 class CliTests(unittest.TestCase):
     def test_preview_default(self):
         code, out, _ = run_cli("preview", "--ascii", "--today", TODAY.isoformat())

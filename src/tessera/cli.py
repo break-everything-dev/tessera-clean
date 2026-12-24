@@ -363,7 +363,8 @@ def cmd_paint(args) -> int:
 
     show_pages(placements, plan.levels, args, theme=args.theme)
     print(plan.summary())
-    print(f"author:  {who}")
+    print(f"author:  {who}\n"
+          "         (in every commit, so anyone can read it if the repo is public)")
     print(f"repo:    {repo}  (branch {args.branch}, {_branch_state(repo, args.branch)})")
     undo = painter.undo_commands(repo, args.branch)
     if undo:
@@ -597,8 +598,12 @@ def build_parser() -> argparse.ArgumentParser:
     add_source(sp)
     add_where(sp)
     ig = sp.add_argument_group("who the commits belong to (must be you)")
-    ig.add_argument("--name", help="default: git config user.name")
-    ig.add_argument("--email", help="default: git config user.email; must be on your account")
+    ig.add_argument("--name", help="the author name, public in every commit you push "
+                                    "(default: git config user.name)")
+    ig.add_argument("--email", 
+                    help="the author email, public in every commit you push. It must be on your "
+                         "account; the users.noreply.github.com address GitHub gives you works "
+                         "and keeps your own address private (default: git config user.email)")
     ig.add_argument("--user", metavar="LOGIN", help="your GitHub username, for --auto-unit "
                                                     "(default: from the remote URL)")
     sg = sp.add_argument_group("more shading")

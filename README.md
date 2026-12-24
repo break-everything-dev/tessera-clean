@@ -36,15 +36,26 @@ tessera gallery                     # everything built in
 When you like what you see:
 
 1. **Create an empty repo on GitHub** (no README, no licence, nothing, because those would add a square for today). Make it public. If you make it private, turn on *Private contributions* in your profile settings or nothing will show.
-2. **Paint it** into a local folder, using the email on your GitHub account:
+2. **Choose the name and email.** Both are written into every commit, and in a public repo anyone can read them. The email has to be one on your GitHub account, and the best choice is the private address GitHub gives you for this. It looks like `12345678+YOU@users.noreply.github.com`, you'll find yours in your [email settings](https://github.com/settings/emails), and it counts just like your own.
+3. **Paint it** into a local folder:
    ```sh
    git clone https://github.com/YOU/art.git
-   tessera paint art --email you@example.com
+   tessera paint art --name "Your Name" --email 12345678+YOU@users.noreply.github.com
    ```
    Tessera shows the plan, the author and the commit count, and asks before writing anything. If it finds a GitHub token, it first checks that the email is on your account ([what contacts GitHub](#what-contacts-github-and-when)).
-3. **Push it**: `git -C art push -u origin main` (or add `--push` to the paint command).
-4. **Wait.** GitHub can take up to a day to redraw the graph.
-5. **Check it**: `tessera verify art` compares what you painted with what GitHub actually shows.
+4. **Push it**: `git -C art push -u origin main` (or add `--push` to the paint command). If GitHub refuses because the push "would publish a private email address", you painted with your own address while your email settings protect it: paint again in a new folder with the private one.
+5. **Wait.** GitHub can take up to a day to redraw the graph.
+6. **Check it**: `tessera verify art` compares what you painted with what GitHub actually shows.
+
+### What ends up in the art repo
+
+Everything in the art repo becomes public when you push it to a public repo:
+
+- the commits, each with the **name and email** you painted with, a made-up date and one line of text;
+- one small file per painted day, `canvas/YYYY/MM-DD.txt`, holding that day's last line;
+- a `README.md` that says the repo is a drawing, links to this project, and says what the text is. With `--content FILE` that includes the **name of the file**.
+
+The paths on your computer and your GitHub token are never written into it. If you painted with the wrong name or email, deleting the repo is the way to take it back.
 
 ## What you can draw
 
@@ -129,7 +140,7 @@ Force-pushing a different history into the same repo is *not* enough: GitHub can
 
 From GitHub's documentation, a commit only counts if:
 
-- its **author email** is on your GitHub account (your `users.noreply.github.com` address works);
+- its **author email** is on your GitHub account (your private `users.noreply.github.com` address works, and is the better choice);
 - it is on the repo's **default branch** (Tessera uses `main`; change it with `--branch`);
 - the repo is **not a fork**;
 - the day is read from the **author date**, in the time zone written into the commit. Tessera writes noon-ish UTC with a `+0000` zone, so the day is never ambiguous.
