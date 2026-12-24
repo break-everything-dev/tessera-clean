@@ -40,6 +40,8 @@ Git lets you set any date (and any author) on a commit; GitHub's graph simply
 believes it. That's the whole trick, and the reason signed commits exist.
 
 To make the picture disappear, delete this repository.
+
+Tessera is an independent project, not affiliated with or endorsed by GitHub.
 """
 
 

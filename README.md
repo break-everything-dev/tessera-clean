@@ -7,7 +7,11 @@
   <img alt="A pixel snail crawling across a GitHub contribution graph towards a flower, its trail fading behind it" src="docs/snail-light.svg">
 </picture>
 
+*Drawn by `tessera preview`; not a screenshot of GitHub.*
+
 *tessera (Latin): one small tile of a mosaic.*
+
+Tessera is an independent project. It is not made, endorsed or supported by GitHub ([more on that](#not-part-of-github)).
 
 ## Why this works
 
@@ -85,6 +89,8 @@ Use `--shade 1`-`4` for a single green, or `cycle` / `pulse` to vary the green l
   <img alt="GIT LIES in block letters on the 2019 graph" src="docs/text-light.svg">
 </picture>
 
+*Drawn by `tessera preview`; not a screenshot of GitHub.*
+
 **Pictures.** `--image file.png`. Darker pixels become darker greens and transparent pixels stay empty. A PNG that is exactly **7 pixels tall** is used pixel for pixel, so you can draw a 51x7 image in any paint program and get exactly that. Taller images are shrunk (`--width N` sets the width). PNGs are decoded without any libraries. Other formats work if Pillow is installed.
 
 **Inverted.** Add `--invert` to anything (text, art or a picture) and the whole year fills with green while the drawing is cut out of it as empty squares. `--fill 1`-`4` picks the background shade. Letters drawn with a paler `--shade` leave a faint green ghost instead of a hole.
@@ -103,6 +109,8 @@ Use `--shade 1`-`4` for a single green, or `cycle` / `pulse` to vary the green l
   <source media="(prefers-color-scheme: dark)" srcset="docs/years-dark.svg">
   <img alt="HISTORY IS MALLEABLE spread over the 2016 and 2017 graphs" src="docs/years-light.svg">
 </picture>
+
+*Drawn by `tessera preview`; not a screenshot of GitHub.*
 
 Only weeks whose seven days are all visible and already over are used, so a drawing never loses a row at the edges and no commit is ever dated today or later. `--align left|center|right` moves it within the graph, or `--offset N` leaves exactly N free columns before it.
 
@@ -173,6 +181,12 @@ Each time it uses a token, Tessera prints a line saying what it is asking and wh
 ## Under the hood
 
 Commits are streamed into `git fast-import`, so a year of art (a thousand-odd commits) takes under a second and memory stays flat even for huge counts. Each day gets a small file, `canvas/YYYY/MM-DD.txt`, and every commit that day rewrites it with its own line of lorem ipsum, so `git log -p` shows them all. Use `--content book.txt` to fill the commits with any text file instead, such as a public-domain book from Project Gutenberg; `git log --reverse` then reads it line by line.
+
+## Not part of GitHub
+
+Tessera is not affiliated with, endorsed by or supported by GitHub. It uses the name GitHub only to say which service it works with, and its previews use the same colours so that you can judge how a drawing will look. It is also unrelated to other software called Tessera, including the `tessera` package on PyPI.
+
+Whatever you push is activity on your own account, so GitHub's [Terms of Service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) and [Acceptable Use Policies](https://docs.github.com/en/site-policy/acceptable-use-policies/github-acceptable-use-policies) apply to it. They include rules on automated and inauthentic activity. Read them and decide for yourself before you paint. Tessera keeps things open on its side: the art repo's README says that it is a drawing.
 
 ## Contributing art
 

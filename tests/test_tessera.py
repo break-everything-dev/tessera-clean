@@ -1133,6 +1133,10 @@ class PublicDetailsTests(unittest.TestCase):
         self.assertIn(str(ARTIST), out)
         self.assertIn("anyone can read it", out)
 
+    def test_the_art_readme_says_it_is_not_from_github(self):
+        self.assertIn("not affiliated with or endorsed by GitHub", painter.ART_README)
+        self.assertIn("not affiliated with or endorsed by GitHub", cli.EXAMPLES)
+
     def test_nothing_else_is_written(self):
         with tempfile.TemporaryDirectory() as d:
             repo = os.path.join(d, "art")

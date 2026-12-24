@@ -28,6 +28,9 @@ examples:
   tessera paint ~/art --yes --push             draw it for real and push
   tessera verify ~/art                         compare with what GitHub drew
   tessera wipe ~/art                           how to make it all go away
+
+Tessera is an independent project, not affiliated with or endorsed by GitHub.
+What you push there is subject to GitHub's own terms.
 """
 
 
